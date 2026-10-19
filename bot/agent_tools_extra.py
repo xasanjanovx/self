@@ -350,29 +350,32 @@ async def _ai_tokens(ctx: ToolContext, a: dict[str, Any]) -> dict[str, Any]:
 
 # ------------------------------------------------------------------ баланс Gemini, Google Cloud и версия
 GCLOUD_RULES = (
-    "Вопрос «сколько потратили на API / на ИИ» → назови ТОЛЬКО расход API за нужный период (spend.spent_usd), одной фразой, без оговорок. "
-    "Вопрос про баланс/остаток/расход Google Cloud → google_ai.credit.credit_left_usd (и откуда число — basis); если есть google_cloud_billing — берёшь оттуда. "
+    "Вопрос «сколько потратили на API / на ИИ» → назови ТОЛЬКО расход API за нужный период (spend.spent_usd), уточняя, что это учёт приложения. "
+    "Вопрос про остаток Google Cloud → official_credit_left_usd; если None, точный остаток неизвестен. estimated_credit_left_usd — только оценка, называй её оценкой. "
+    "Расход Google Cloud за месяц/проект бери из google_cloud_billing.monthly_spend, если экспорт подключён; vertex_gross_usd — именно Vertex. "
+    "gross_usd — до кредитов, net_usd — после кредитов, это не банковское списание. as_of — время запроса, а не гарантия свежести экспорта. "
     "Другие расходы Google Cloud (other_cloud_usd, сейчас $30) — это НЕ API: не упоминай их, пока он не спросил про облако целиком, "
     "и никогда не говори, что они «за API» или «за Vertex». Не знаешь точной цифры — скажи, что это оценка, и откуда она.")
 
 
 async def _gcloud_numbers() -> dict[str, Any]:
-    """Кредит Google Cloud: оценка бота (+ он сам назвал) и, если настроен экспорт биллинга в BigQuery, точные цифры оттуда."""
+    """Separate local estimates, exported usage, and the unknown official credit balance."""
     import asyncio
 
     from . import billing, gcp_billing
 
     mine = billing.gcp_credit()
-    out: dict[str, Any] = {**mine}
+    out: dict[str, Any] = {**mine, "estimated_credit_left_usd": mine["credit_left_usd"],
+                           "official_credit_left_usd": None, "estimate_only": True,
+                           "local_estimate": dict(mine)}
+    out["basis"] = "Оценка по учёту приложения и ранее заданным значениям; текущий остаток в кабинете Google не прочитан. " + str(mine.get("basis") or "")
     try:
         auto = await asyncio.wait_for(gcp_billing.fetch(), timeout=8)
     except Exception:
         auto = None
     if auto and not auto.get("error"):
         out["google_cloud_billing"] = auto
-        out["credit_left_usd"] = round(min(float(auto["credit"]["left_usd"]), float(mine["credit_left_usd"])), 2)
-        out["basis"] = (f"биллинг Google (данные с {auto.get('export_since')}); расход до этой даты в нём не виден, поэтому берём меньшее из "
-                        "биллинга и оценки бота")
+        out["export_estimated_credit_left_usd"] = auto["credit"]["left_usd"]
     elif auto and auto.get("error"):
         out["google_cloud_billing_error"] = auto["error"]
     elif not gcp_billing.configured():
@@ -432,8 +435,9 @@ async def _ai_status(ctx: ToolContext, a: dict[str, Any]) -> dict[str, Any]:
             "бесплатные": "погода Open-Meteo, намаз aladhan.com, курс cbu.uz, адреса OpenStreetMap, такси — Yandex Go",
             "Alibaba Qwen": "запасной живой голос (отдельный счёт), сейчас не основной",
         },
-        "how_counted": ("расход бот считает сам по ценам Google из каждого ответа; точный остаток — в AI Studio → Billing. "
-                        "Назовёт фактический остаток — вызови set_ai_balance. Поиски Google: у Google бесплатный месячный лимит, сверх — отдельно"),
+        "how_counted": ("Собственный учёт приложения — оценка по ценам моделей. Google Cloud/Vertex и AI Studio — разные счета. "
+                        "Расходы Google Cloud — из настроенного Billing export с задержкой; точный остаток промокредита проверяется в Billing → Credits. "
+                        "set_ai_balance относится только к AI Studio и не меняет официальный баланс Vertex."),
     }
     return out
 

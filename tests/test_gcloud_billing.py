@@ -54,6 +54,17 @@ def test_he_names_the_balance_and_later_api_is_subtracted(fresh):
     assert billing.set_gcp(other_usd=45)["other_cloud_usd"] == 45
 
 
+def test_named_balance_subtracts_only_new_spending_on_the_same_day(fresh, monkeypatch):
+    monkeypatch.setattr(billing, "_today", lambda: "2026-10-20")
+    _spend("2026-10-20", 2)
+    billing.set_gcp(credit_left_usd=250)
+    assert billing.gcp_credit()["credit_left_usd"] == 250
+    _spend("2026-10-20", 3.25)
+    assert billing.gcp_credit()["credit_left_usd"] == 248.75
+    _spend("2026-10-21", 1)
+    assert billing.gcp_credit()["credit_left_usd"] == 247.75
+
+
 def test_tool_answers_keep_30_dollars_out_of_api(fresh):
     _spend("2026-09-30", 0.30)
     ctx = tools.ToolContext(profile=_profile(), text="")
@@ -87,15 +98,23 @@ def test_summary_splits_api_from_other_and_counts_credit():
     assert s["today"] == {"api_usd": 1.5, "other_usd": 30.0} and s["yesterday"] == {"api_usd": 2.0, "other_usd": 0.0}
     assert s["total"] == {"api_usd": 3.5, "other_usd": 30.0} and s["month"]["api_usd"] == 3.5
     assert s["credit"] == {"total_usd": 300.0, "used_usd": 32.5, "left_usd": 267.5}
-    assert s["charged_usd"] == 1.0                      # реально списано с карты: только то, что кредит не покрыл
+    assert s["net_cost_usd"] == 1.0                     # начислено после кредитов; не выписка банковской карты
+    assert s["official_credit_left_usd"] is None and s["credit_is_estimate"]
+    assert s["monthly_spend"]["vertex_gross_usd"] == 2.5
     assert s["export_since"] == "2026-10-01" and s["services"][0] == {"service": "Cloud Run", "usd": 30.0}
 
 
 def test_bigquery_rows_are_parsed():
     result = {"schema": {"fields": [{"name": n} for n in ("service", "day", "currency", "cost", "promo", "other_credits")]},
-              "rows": [{"f": [{"v": "Vertex AI"}, {"v": "2026-10-02"}, {"v": "USD"}, {"v": "1.25"}, {"v": "-1.25"}, {"v": "0"}]},
-                       {"f": [{"v": "bad"}, {"v": None}, {"v": "USD"}, {"v": "x"}, {"v": "0"}, {"v": "0"}]}]}
+              "rows": [{"f": [{"v": "Vertex AI"}, {"v": "2026-10-02"}, {"v": "USD"}, {"v": "1.25"}, {"v": "-1.25"}, {"v": "0"}]}]}
     assert gcp_billing._rows(result) == [{"service": "Vertex AI", "day": "2026-10-02", "currency": "USD", "cost": 1.25, "promo": -1.25, "other_credits": 0.0}]
+
+
+def test_bad_billing_rows_do_not_silently_reduce_totals():
+    result = {"schema": {"fields": [{"name": n} for n in ("day", "cost")]},
+              "rows": [{"f": [{"v": "2026-10-02"}, {"v": "1.25"}]}, {"f": [{"v": None}, {"v": "bad"}]}]}
+    with pytest.raises(ValueError, match="суммы не показаны"):
+        gcp_billing._rows(result)
 
 
 def test_table_is_validated_and_query_is_built_from_it(monkeypatch):

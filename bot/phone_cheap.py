@@ -386,6 +386,7 @@ class PhoneCheap:
         self.phone_ws = phone_ws
         self.uid = profile.telegram_id
         self.turn = phone.PhoneTurn(uid=self.uid, device=dict(device))
+        self.turn.emit = self.to_phone
         self.runner = phone.make_runner(self.turn)
         self.ctx = agent_tools.ToolContext(profile=profile, text="(телефон)")
         self.result = live_call.LiveResult()

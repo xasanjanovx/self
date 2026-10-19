@@ -3,6 +3,9 @@ __pycache__/
 *.pyc
 .env
 .tmp/
+jarvis-android/.local/
+jarvis-android/build/
+jarvis-android/dist/
 tmp_mcp_check.txt
 
 # сессия аккаунта-помощника для звонков — секрет, в репозиторий не кладём

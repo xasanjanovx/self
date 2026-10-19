@@ -320,7 +320,10 @@ async def wake_check(request: web.Request) -> web.Response:
     after = verdict.get("after") or ""
     if not verdict.get("fast"):
         return web.json_response({"ok": True, "text": verdict["text"], "command": bool(after)})
-    if data.get("act") and after and uid is not None:
+    from . import billing
+
+    native_live = bool(data.get("native_audio_v1")) and phone_live._modes.get(uid, "live") == "live" and billing.live_allowed("phone")
+    if data.get("act") and after and uid is not None and not native_live:
         # 27.09 «моментально и бесплатно»: телефон дождался конца фразы — команду делаем сразу, без разговора с Gemini
         done = await _instant_command(uid, verdict["text"], after, device)
         if done is not None:
@@ -1009,6 +1012,14 @@ async def phone_state(request: web.Request) -> web.Response:
     return web.json_response({"ok": True, "asleep": phone_link.asleep(uid)})
 
 
+async def draft_event(request: web.Request) -> web.Response:
+    from . import phone_drafts
+
+    data = await _json(request)
+    ok = phone_drafts.event(_owner_or_500(), str(data.get("id") or ""), str(data.get("state") or ""), data)
+    return web.json_response({"ok": ok}, status=200 if ok else 409)
+
+
 async def voice_enroll(request: web.Request) -> web.Response:
     """Запись голоса из приложения: 10 раз «JES» + ~40 с чтения → отпечаток и порог «только мой голос»."""
     from . import voiceprint
@@ -1102,6 +1113,7 @@ def build_app() -> web.Application:
     app.router.add_post("/jarvis/v1/watch/log", watch_log)
     app.router.add_get("/jarvis/v1/phone/pull", phone_pull)
     app.router.add_post("/jarvis/v1/phone/state", phone_state)
+    app.router.add_post("/jarvis/v1/draft/event", draft_event)
     app.router.add_post("/jarvis/v1/voice/enroll", voice_enroll)
     app.router.add_get("/jarvis/v1/voice/status", voice_status)
     app.router.add_post("/jarvis/v1/voice/forget", voice_forget)

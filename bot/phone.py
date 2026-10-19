@@ -47,6 +47,7 @@ class PhoneTurn:
     actions: list[dict[str, Any]] = field(default_factory=list)
     listen: bool = False           # после ответа сразу слушать (вопрос / подтверждение)
     need_contacts: bool = False    # на сервере нет контактов — приложение пусть пришлёт
+    emit: Any = None               # optional immediate action transport for native draft acknowledgements
 
 
 # ------------------------------------------------------------------ contacts (приходят с телефона)
@@ -242,11 +243,33 @@ def set_pending(uid: int, pending: dict[str, Any] | None) -> None:
 
 
 def pending_question(p: dict[str, Any]) -> str:
+    if p.get("native"):
+        return "Отправить?"
     where = "SMS" if p["kind"] == "sms" else "в Telegram"
     return f"Отправить {where} — {p['name']}: «{p['text']}»?"
 
 
 async def execute_pending(turn: PhoneTurn, p: dict[str, Any]) -> dict[str, Any]:
+    if p.get("native"):
+        from . import phone_drafts
+
+        if not turn.emit or not turn.device.get("native_drafts_v1"):
+            return {"error": "Этот черновик подтверждается в новой версии приложения, где он был открыт."}
+        if turn.device.get("locked"):
+            return {"ask_exactly": f"{p['name']}. Разблокируйте телефон, чтобы проверить сообщение.", "listen": True}
+        if p.get("stage") != "ready":
+            return await prepare_native_draft(turn, p)
+        if not phone_drafts.sending(turn.uid, p["draft_id"]):
+            return {"error": "Это подтверждение уже использовано или устарело. Проверьте черновик в приложении."}
+        await turn.emit({"type": "action", "action": {"type": "message_draft_send", "id": p["draft_id"]}})
+        state = await phone_drafts.wait(turn.uid, p["draft_id"])
+        if state["state"] == "changed":
+            p.update(text=state["text"], stage="changed")
+            set_pending(turn.uid, p)
+            return {"error": "Текст изменился вручную. Проверьте его и подтвердите новый черновик; отправки не было."}
+        set_pending(turn.uid, None)
+        return {"status": state["state"], "to": p["name"],
+                "note": "Команда отправки передана открытому приложению; доставка не подтверждена." if state["state"] == "submitted" else state.get("error", "Отправка не подтверждена")}
     set_pending(turn.uid, None)
     if p["kind"] == "sms":
         turn.actions.append({"type": "sms", "number": p["number"], "text": p["text"], "name": p["name"]})
@@ -258,6 +281,45 @@ async def execute_pending(turn: PhoneTurn, p: dict[str, Any]) -> dict[str, Any]:
         return {"error": "Telegram не подключён или сессия слетела — переподключи в приложении"}
     learn_alias(turn.uid, "tg", p.get("who"), p["name"])
     return {"ok": True, "sent": "telegram", "to": p["name"]}
+
+
+async def prepare_native_draft(turn: PhoneTurn, pending: dict[str, Any]) -> dict[str, Any]:
+    from . import phone_drafts
+
+    old = get_pending(turn.uid)
+    replace_text = None
+    if old and old.get("native") and old.get("kind") == pending["kind"]:
+        same_target = old.get("chat_id") == pending.get("chat_id") if pending["kind"] == "tg" else old.get("number") == pending.get("number")
+        if same_target:
+            replace_text = old["text"]
+    if old and old.get("draft_id"):
+        phone_drafts.cancel(turn.uid, old["draft_id"])
+        await turn.emit({"type": "action", "action": {"type": "message_draft_cancel", "id": old["draft_id"]}})
+    pending = {**pending, "native": True, "stage": "preparing"}
+    set_pending(turn.uid, pending)
+    turn.listen = True
+    if turn.device.get("locked"):
+        pending["stage"] = "locked"
+        set_pending(turn.uid, pending)
+        return {"ask_exactly": f"{pending['name']}. Разблокируйте телефон, чтобы проверить сообщение.", "status": "locked"}
+    token = phone_drafts.create(turn.uid)
+    pending["draft_id"] = token
+    action = {"type": "message_draft_prepare", "id": token, "kind": pending["kind"], "name": pending["name"], "text": pending["text"]}
+    for key in ("number", "chat_id", "username", "phone"):
+        if pending.get(key): action[key] = pending[key]
+    if replace_text:
+        action["replace_text"] = replace_text
+    await turn.emit({"type": "action", "action": action})
+    state = await phone_drafts.wait(turn.uid, token)
+    if state["state"] == "ready":
+        pending["stage"] = "ready"
+        set_pending(turn.uid, pending)
+        return {"status": "awaiting_confirmation", "ask_exactly": "Отправить?", "preview_opened": True}
+    pending["stage"] = state["state"]
+    set_pending(turn.uid, pending)
+    if state["state"] == "locked":
+        return {"ask_exactly": f"{pending['name']}. Разблокируйте телефон, чтобы проверить сообщение.", "status": "locked"}
+    return {"error": state.get("error") or "Не удалось проверить черновик в приложении. Отправки не было."}
 
 
 _YES = {"да", "ага", "угу", "давай", "отправь", "отправляй", "конечно", "ок", "окей", "хорошо", "верно", "точно", "можно", "go",
@@ -362,9 +424,41 @@ async def _send_sms(turn: PhoneTurn, ctx: ToolContext, a: dict[str, Any]) -> dic
             return {"error": f"В контактах нет «{a.get('who')}»"}
         number, name = found["match"]["phones"][0], found["match"]["name"]
     pending = {"kind": "sms", "number": number, "name": name, "text": text, "who": a.get("who")}
+    if turn.device.get("native_drafts_v1") and turn.emit:
+        return await prepare_native_draft(turn, pending)
     set_pending(turn.uid, pending)
     turn.listen = True
     return {"status": "awaiting_confirmation", "ask_exactly": pending_question(pending)}
+
+
+async def _find_telegram_chat(turn: PhoneTurn, queries: list[str]) -> dict[str, Any]:
+    found = await tg_user.find_chat(queries, alias=alias_for(turn.uid, "tg", queries))
+    if found.get("clear"):
+        return found
+    # A phone-book nickname may differ from the name saved in Telegram.
+    contact = find_contact(turn.uid, queries[0], queries[1:], turn.device)
+    if contact.get("clear") and contact.get("match"):
+        try:
+            exact = await tg_user.contact_by_phone(contact["match"].get("phones") or [])
+            if exact:
+                return exact
+        except Exception:
+            logger.warning("Telegram phone-number lookup failed", exc_info=True)
+    return found
+
+
+@ptool("telegram_contacts", "Сколько контактов в Telegram и в телефонной книге; найти человека среди контактов Telegram. "
+       "Контакты Telegram и контакты телефона — разные списки.", {"query": P("STRING", "имя для поиска, необязательно")})
+async def _telegram_contacts(turn: PhoneTurn, ctx: ToolContext, a: dict[str, Any]) -> dict[str, Any]:
+    if await tg_user.client() is None:
+        return {"error": "Telegram не подключён"}
+    saved = await tg_user.contacts(fresh=True)
+    out: dict[str, Any] = {"telegram_contacts_count": len(saved), "phone_contacts_count": len(load_contacts(turn.uid))}
+    query = _str(a.get("query"))
+    if query:
+        found = await _find_telegram_chat(turn, [query])
+        out["match"] = tg_user.public(found["match"]) if found.get("match") else None
+    return out
 
 
 @ptool("telegram_send", "Написать человеку или в группу в Telegram от имени владельца («напиши маме в телеграм, что буду в семь», «ответь Алишеру: ок»). "
@@ -379,15 +473,18 @@ async def _telegram_send(turn: PhoneTurn, ctx: ToolContext, a: dict[str, Any]) -
         return {"error": "Telegram не подключён: в приложении JES → раздел Telegram → «Подключить»"}
     queries = [a.get("who")] + [v for v in (a.get("variants") or []) if isinstance(v, str)]
     try:
-        found = await tg_user.find_chat(queries, alias=alias_for(turn.uid, "tg", queries))
+        found = await _find_telegram_chat(turn, queries)
     except Exception as exc:
         logger.warning("telegram_send: чаты не прочитались", exc_info=True)
         return {"error": f"Telegram не ответил ({type(exc).__name__}) — попробуй ещё раз"}
     if "match" not in found:
         logger.info("telegram_send: чат «%s» не найден (%s)", a.get("who"), queries)
-        return {"error": f"Не нашёл чат «{a.get('who')}» среди последних переписок"}
+        return {"error": f"Не нашёл «{a.get('who')}» в переписках и контактах Telegram — нужен точный username или номер"}
     chat = found["match"]
     pending = {"kind": "tg", "chat_id": chat["id"], "name": chat["name"], "text": text, "who": a.get("who")}
+    if turn.device.get("native_drafts_v1") and turn.emit:
+        pending.update(username=chat.get("username"), phone=chat.get("phone"))
+        return await prepare_native_draft(turn, pending)
     set_pending(turn.uid, pending)
     turn.listen = True
     return {"status": "awaiting_confirmation", "ask_exactly": pending_question(pending)}
@@ -403,20 +500,33 @@ async def _confirm_send(turn: PhoneTurn, ctx: ToolContext, a: dict[str, Any]) ->
 
 @ptool("cancel_send", "Пользователь передумал отправлять ожидающее сообщение.")
 async def _cancel_send(turn: PhoneTurn, ctx: ToolContext, a: dict[str, Any]) -> dict[str, Any]:
+    pending = get_pending(turn.uid)
+    if pending and pending.get("native") and pending.get("draft_id"):
+        from . import phone_drafts
+
+        phone_drafts.cancel(turn.uid, pending["draft_id"])
+        if turn.emit:
+            await turn.emit({"type": "action", "action": {"type": "message_draft_cancel", "id": pending["draft_id"]}})
     set_pending(turn.uid, None)
     return {"ok": True, "cancelled": True}
 
 
 @ptool("telegram_read", "Читает Telegram: без who — что нового, непрочитанное и пропущенные звонки; с who — переписка или «избранное». "
-       "Нового нет — вернёт последние сообщения («что мне написали», «пропущенные», «последнее сообщение от мамы», «прочитай избранное»).",
+       "На «последнее входящее сообщение» используй mode=latest: это отдельный поиск, даже если есть непрочитанное. "
+       "Нового нет — вернёт последние сообщения («что мне написали», «пропущенные», «прочитай избранное»).",
        {"who": P("STRING", "с кем переписка (необязательно); «избранное» — его заметки себе"), "variants": VARIANTS,
-        "limit": P("INTEGER", "сколько сообщений, по умолчанию 5")})
+        "limit": P("INTEGER", "сколько сообщений, по умолчанию 5"),
+        "mode": P("STRING", "latest — последнее входящее, recent — переписка, unread — непрочитанное", enum=["latest", "recent", "unread"])})
 async def _telegram_read(turn: PhoneTurn, ctx: ToolContext, a: dict[str, Any]) -> dict[str, Any]:
     if not tg_user.configured():
         return {"error": "Telegram не подключён: в приложении JES → раздел Telegram → «Подключить»"}
     who = _str(a.get("who"))
     tz = getattr(ctx.profile, "tz", None)
     try:
+        if _str(a.get("mode")) == "latest" and not who:
+            return await tg_user.latest_incoming(limit=max(1, min(int(a.get("limit") or 1), 15)), tz=tz)
+        if _str(a.get("mode")) == "recent" and not who:
+            return {"latest_chats": await tg_user.latest(tz=tz)}
         if not who:
             # 09.10 «JES не видит сообщения и пропущенные»: раньше — только непрочитанное, и при «пусто» он говорил «ничего нет», хотя
             # сообщение пришло и уже прочитано. Теперь — непрочитанное, пропущенные звонки Telegram и (если нового нет) последние переписки
@@ -427,11 +537,14 @@ async def _telegram_read(turn: PhoneTurn, ctx: ToolContext, a: dict[str, Any]) -
                 out["latest_chats"] = await tg_user.latest(tz=tz)
             return out
         queries = [who] + [v for v in (a.get("variants") or []) if isinstance(v, str)]
-        found = await tg_user.find_chat(queries, alias=alias_for(turn.uid, "tg", queries))
+        found = await _find_telegram_chat(turn, queries)
         if "match" not in found:
             logger.info("telegram_read: чат «%s» не найден (%s)", who, queries)
             return {"error": f"Не нашёл чат «{who}»"}
         limit = max(1, min(int(a.get("limit") or 5), 15))
+        if _str(a.get("mode")) == "latest":
+            limit = max(1, min(int(a.get("limit") or 1), 15))
+            return {"chat": found["match"]["name"], "messages": await tg_user.recent(found["match"], limit=limit, tz=tz, incoming_only=True)}
         return {"chat": found["match"]["name"], "messages": await tg_user.recent(found["match"], limit=limit, tz=tz)}
     except Exception as exc:
         logger.warning("telegram_read не вышел", exc_info=True)
@@ -1000,6 +1113,8 @@ def quick_reply(turn: PhoneTurn, contents: list[dict[str, Any]], lang: str) -> s
     results = [r.get("response") or {} for r in responses]
     if len(responses) == 1 and names_[0] in {"telegram_send", "send_sms"} and results[0].get("ask_exactly"):
         return str(results[0]["ask_exactly"])
+    if len(responses) == 1 and names_[0] == "confirm_send" and results[0].get("status") == "submitted":
+        return ""
     if len(responses) == 1 and names_[0] == "confirm_send" and results[0].get("ok"):
         return "Yuborildi." if lang == "uz" else "Отправил."
     if not all(n in QUICK_TOOLS and r.get("ok") for n, r in zip(names_, results)):
@@ -1067,7 +1182,10 @@ def system_extra(turn: PhoneTurn, pending: dict[str, Any] | None) -> str:
         "если не сказано куда — по умолчанию Telegram. В variants всегда передавай другие написания и родственные слова.",
         "• Сообщения уходят только после подтверждения: send_sms/telegram_send вернут ask_exactly — произнеси его. "
         "Согласие («да», «отправь», «ha») → confirm_send; отказ → cancel_send; просит изменить текст — снова telegram_send/send_sms с новым текстом.",
-        "• Текст сообщения — от первого лица владельца, как он продиктовал, без приписок от JES; язык — как диктовал (узбекский — латиницей).",
+        "• Текст сообщения — от первого лица владельца. Исправляй ошибки и улучшай формулировку, сохраняя смысл; тон выбирай по просьбе и контексту. "
+        "Не придумывай факты и обещания, не добавляй приписок от JES; язык сохраняй (узбекский — латиницей). "
+        "На заблокированном телефоне до разблокировки произноси только имя получателя, без текста сообщения. "
+        "preview_opened=true означает, что текст уже открыт в AyuGram/SMS; спроси только «Отправить?». submitted не подтверждает доставку.",
         "• Несколько кандидатов (candidates) → ask_user, а в вопросе назови варианты голосом («Какой маме: Ойижон или Мама Билайн?»).",
         "• «Что мне написали», «новые сообщения», «что пишет Алишер» → telegram_read и перескажи коротко: кто и о чём.",
         "• Будильник («разбуди в 7», «будильник на 6:30») → set_alarm; подъём на фаджр со звонком — set_wake, как раньше. "

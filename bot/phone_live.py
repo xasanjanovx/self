@@ -53,7 +53,10 @@ OWNER_STRICT = (os.getenv("PHONE_OWNER_STRICT") or "1") != "0"  # «только
 # мгновенные команды (bot/instant.py): фразу держим, пока он не замолчит, — локальный распознаватель и разбор ~0.1 с;
 # команда — выполняем сами, без Gemini; нет — отдаём фразу Gemini целиком (задержка ответа почти та же: Gemini всё
 # равно ждёт секунду тишины)
-INSTANT = (os.getenv("PHONE_INSTANT") or "1") != "0"
+# Live receives audio as it arrives, after speech/owner filtering. The legacy
+# local command recognizer buffers whole phrases; keep it an explicit opt-in.
+# PhoneCheap has its own command path and is unaffected by this setting.
+INSTANT = (os.getenv("PHONE_INSTANT") or "0") != "0"
 INSTANT_SILENCE_S = 0.5    # столько тишины после речи — фраза кончилась
 INSTANT_MIN_S = 0.35       # короче — это не команда
 INSTANT_MAX_S = 6.0        # длиннее — это разговор, не команда: сразу в Gemini
@@ -210,6 +213,8 @@ def result_card(name: str, args: dict[str, Any], result: dict[str, Any]) -> dict
         return {"icon": "✉️", "title": "Отправить?", "subtitle": str(result.get("ask_exactly") or "")[:160], "accent": "confirm"}
     if name == "confirm_send" and result.get("ok"):
         return {"icon": "✅", "title": "Отправлено", "subtitle": str(result.get("to") or "")}
+    if name == "confirm_send" and result.get("status") == "submitted":
+        return {"icon": "✉️", "title": "Отправляю", "subtitle": str(result.get("to") or "")}
     if name == "add_reminder" and isinstance(result.get("added"), dict):
         r = result["added"]
         return {"icon": "🔔", "title": "Напомню", "subtitle": " ".join(str(r.get(k) or "") for k in ("time", "text") if r.get(k)).strip()[:120]}
@@ -240,6 +245,7 @@ class PhoneLive(_Session):
         super().__init__(profile, persona, mode="phone", system=system)
         self.phone_ws = phone_ws
         self.turn = phone.PhoneTurn(uid=self.uid, device=device)
+        self.turn.emit = self.to_phone
         self.runner = phone.make_runner(self.turn)
         self._phone_lock = asyncio.Lock()
         self._gem_lock = self._send_lock
@@ -693,8 +699,9 @@ async def exec_tool(sess, name: str, args: dict[str, Any]) -> dict[str, Any]:  #
 PHONE_TASK_SYSTEM = (
     "Ты исполнитель команд на Android-телефоне владельца для голосового ассистента JES. Выполни просьбу своими инструментами "
     "сразу, без уточнений: кому звонить/писать — инструмент сам выбирает лучшее совпадение, в variants — другие написания и "
-    "родственные слова (мама → ойи, онам, ona, oyijon). Текст сообщения — от первого лица владельца, как он продиктовал "
-    "(узбекский — латиницей). Если инструмент вернул ask_exactly — больше ничего не делай. В конце — одна короткая фраза-итог "
+    "родственные слова (мама → ойи, онам, ona, oyijon). В сообщении исправляй ошибки, улучшай формулировку и выбирай тон по просьбе и контексту, сохраняя смысл "
+    "и язык владельца (узбекский — латиницей), без выдуманных фактов. На заблокированном телефоне произноси только имя получателя, без содержания. "
+    "Если инструмент вернул ask_exactly — больше ничего не делай. В конце — одна короткая фраза-итог "
     "для ассистента (что сделано или что не вышло), без списков и markdown; на вопросы («кто звонил», «что написали», «курс») — "
     "ответ по существу одной-двумя фразами."
 )

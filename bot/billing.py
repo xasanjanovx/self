@@ -571,6 +571,7 @@ def set_gcp(other_usd: float | None = None, credit_left_usd: float | None = None
     if credit_left_usd is not None:
         gcp["credit_left_usd"] = round(max(0.0, float(credit_left_usd)), 2)
         gcp["credit_left_at"] = _today()
+        gcp["credit_left_api_day_usd"] = float((st.get("days", {}).get(_today()) or {}).get("vertex_usd") or 0)
     _save_now()
     return gcp_credit()
 
@@ -588,8 +589,10 @@ def gcp_credit() -> dict[str, Any]:
     if gcp.get("credit_left_usd") is not None and gcp.get("credit_left_at"):
         since = str(gcp["credit_left_at"])
         api_after = sum(float(v.get("vertex_usd") or 0) for k, v in days.items() if k > since)
+        if gcp.get("credit_left_api_day_usd") is not None:
+            api_after += max(0, float((days.get(since) or {}).get("vertex_usd") or 0) - float(gcp["credit_left_api_day_usd"]))
         out["credit_left_usd"] = round(float(gcp["credit_left_usd"]) - api_after, 2)
-        out["basis"] = f"остаток, который он назвал {since}, минус API после этой даты"
+        out["basis"] = f"оценка: остаток, который он назвал {since}, минус учтённый API после фиксации"
     else:
         out["credit_left_usd"] = round(total - other - spent["total"], 2)
         out["basis"] = (f"оценка: ${total:g} кредита минус ${other:g} других расходов Google Cloud минус API через Vertex по счёту бота "
