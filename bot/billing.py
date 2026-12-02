@@ -555,7 +555,7 @@ def vertex_spent() -> dict[str, float]:
 # Прочие расходы Google Cloud (если явно указаны через GCP_OTHER_USD или set_gcp).
 # По умолчанию 0 — $30 пользователя учитываются отдельно как пополненный депозит (deposit), а не вычитаются из $300 бонуса.
 GCP_OTHER_USD_DEFAULT = float(os.getenv("GCP_OTHER_USD") or 0.0)
-_PAID_EPS = 0.0001
+_PAID_EPS = 0.005
 
 
 def gcp_info() -> dict[str, Any]:
@@ -658,15 +658,35 @@ def gcp_full_status(
     err_bq = bq_error or (str(bq_data.get("error")) if isinstance(bq_data, dict) and bq_data.get("error") else None)
 
     has_snapshot = gcp.get("credit_left_usd") is not None or gcp.get("deposit_left_usd") is not None
-    # Решаем, какой источник свежее: BigQuery или ручная сверка пользователя
+    # Решаем, как совместить BigQuery и ручную сверку пользователя
     snap_at = str(gcp.get("snapshot_at") or gcp.get("credit_left_at") or "")
+    snap_day = str(gcp.get("credit_left_at") or gcp.get("deposit_left_at") or "")[:10]
     bq_export_at = str((valid_bq or {}).get("last_export_at") or (valid_bq or {}).get("as_of") or "")
-    bq_charged = max(0.0, float((valid_bq or {}).get("net_cost_usd") if (valid_bq or {}).get("net_cost_usd") is not None else ((valid_bq or {}).get("charged_usd") or 0.0))) if valid_bq else 0.0
+    dep_bq = (valid_bq or {}).get("deposit") or {}
+    if valid_bq:
+        if dep_bq.get("used_usd") is not None:
+            bq_charged = max(0.0, float(dep_bq.get("used_usd") or 0.0)) if dep_bq.get("started", True) else 0.0
+        else:
+            raw_net = valid_bq.get("net_cost_usd") if valid_bq.get("net_cost_usd") is not None else (valid_bq.get("charged_usd") or 0.0)
+            bq_charged = max(0.0, float(raw_net))
+            if bq_charged < _PAID_EPS:
+                bq_charged = 0.0
+    else:
+        bq_charged = 0.0
+
+    bq_promo_used = max(0.0, float(((valid_bq or {}).get("credit") or {}).get("used_usd") or 0.0)) if valid_bq else 0.0
+    snap_bonus_val = float(gcp["credit_left_usd"]) if gcp.get("credit_left_usd") is not None else None
+    snap_implied_used = max(0.0, bonus_total - snap_bonus_val) if snap_bonus_val is not None else 0.0
+    # Если BigQuery-экспорт включили не с первого дня бонуса, его история неполная (bq_promo_used < траты до сверки).
+    # В этом случае опираемся на откалиброванный остаток из Console и вычитаем ВСЕ новые дни после даты сверки (BigQuery + Live),
+    # при этом реальные списания с $30 (bq_charged) учитываем сразу и безоговорочно.
+    bq_is_partial = bool(valid_bq and snap_bonus_val is not None and bq_promo_used + 0.01 < snap_implied_used)
     prefer_snapshot = bool(
         has_snapshot
+        and not bq_is_partial
         and (
             valid_bq is None
-            or (snap_at and bq_export_at and snap_at > bq_export_at and bq_charged <= _PAID_EPS)
+            or (snap_at and bq_export_at and snap_at > bq_export_at and bq_charged < _PAID_EPS)
         )
     )
 
@@ -675,18 +695,74 @@ def gcp_full_status(
     services: list[dict[str, Any]] = []
     export_since: str | None = None
 
-    if valid_bq and not prefer_snapshot:
+    if valid_bq and bq_is_partial:
         source = "bigquery_hybrid"
         export_since = valid_bq.get("export_since")
         services = list(valid_bq.get("services") or [])
-        bq_promo_used = max(0.0, float((valid_bq.get("credit") or {}).get("used_usd") or 0.0))
+        snap_bonus = float(snap_bonus_val)
+        snap_deposit = float(gcp.get("deposit_left_usd") if gcp.get("deposit_left_usd") is not None else deposit_total)
+        snap_paid_used = max(0.0, deposit_total - snap_deposit)
+
+        bq_by_day: dict[str, dict[str, Any]] = dict(valid_bq.get("by_day") or {})
+        bq_promo_after = 0.0
+        unexported_live_after = 0.0
+        if snap_day:
+            for d_key, row in bq_by_day.items():
+                if d_key > snap_day:
+                    bq_promo_after += max(0.0, float(row.get("promo_usd") or 0.0))
+            for d_key, row in days.items():
+                if d_key > snap_day:
+                    bot_v = max(0.0, float(row.get("vertex_usd") or 0.0))
+                    bq_day_cost = max(0.0, float((bq_by_day.get(d_key) or {}).get("cost_usd") or 0.0))
+                    unexported_live_after += max(0.0, bot_v - bq_day_cost)
+
+        if gcp.get("snapshot_vertex_total") is not None and snap_day:
+            sum_up_to_snap = sum(float(row.get("vertex_usd") or 0.0) for k, row in days.items() if k <= snap_day)
+            snap_day_extra = max(0.0, sum_up_to_snap - float(gcp["snapshot_vertex_total"]))
+        else:
+            snap_day_extra = 0.0
+
+        live_unexported = snap_day_extra + unexported_live_after
+        bonus_after_bq = max(0.0, snap_bonus - bq_promo_after)
+        base_paid_used = max(snap_paid_used, bq_charged)
+
+        if expired or bonus_after_bq <= _PAID_EPS or base_paid_used >= _PAID_EPS:
+            delta_bonus, delta_paid = 0.0, live_unexported
+        else:
+            delta_bonus = min(bonus_after_bq, live_unexported)
+            delta_paid = max(0.0, live_unexported - delta_bonus)
+
+        bonus_left = max(0.0, bonus_after_bq - delta_bonus)
+        bonus_used = max(0.0, bonus_total - bonus_left)
+        deposit_used = base_paid_used + delta_paid
+        deposit_left = max(0.0, deposit_total - deposit_used)
+
+        if bq_charged >= _PAID_EPS:
+            paid_reason = "bigquery_net_charge"
+            first_charge = dep_bq.get("first_charge")
+        elif snap_paid_used >= _PAID_EPS:
+            paid_reason = "manual_snapshot"
+        elif delta_paid >= _PAID_EPS:
+            paid_reason = "bonus_expired" if expired else "bonus_exhausted"
+
+        bq_today_total = float((valid_bq.get("today") or {}).get("api_usd") or 0.0) + float((valid_bq.get("today") or {}).get("other_usd") or 0.0)
+        bq_week_total = float((valid_bq.get("week") or {}).get("api_usd") or 0.0) + float((valid_bq.get("week") or {}).get("other_usd") or 0.0)
+        bq_30d_total = float((valid_bq.get("last_30d") or valid_bq.get("month") or {}).get("api_usd") or 0.0) + float((valid_bq.get("last_30d") or valid_bq.get("month") or {}).get("other_usd") or 0.0)
+        today_usd = max(bq_today_total, v["today"])
+        week_usd = max(bq_week_total, v["week"])
+        month_usd = max(bq_30d_total, v["month"])
+        basis = f"BigQuery + сверка от {snap_day or '—'} + живой счёт бота"
+    elif valid_bq and not prefer_snapshot:
+        source = "bigquery_hybrid"
+        export_since = valid_bq.get("export_since")
+        services = list(valid_bq.get("services") or [])
         bq_paid_used = bq_charged
         # Если в боте были свежие траты Vertex сегодня, которые ещё не дошли до BigQuery
         bq_today_api = float((valid_bq.get("today") or {}).get("api_usd") or 0.0)
         live_delta = max(0.0, v["today"] - bq_today_api)
 
         base_bonus_left = max(0.0, bonus_total - bq_promo_used)
-        if expired or base_bonus_left <= _PAID_EPS or bq_paid_used > _PAID_EPS:
+        if expired or base_bonus_left <= _PAID_EPS or bq_paid_used >= _PAID_EPS:
             delta_bonus, delta_paid = 0.0, live_delta
         else:
             delta_bonus = min(base_bonus_left, live_delta)
@@ -697,11 +773,10 @@ def gcp_full_status(
         deposit_used = bq_paid_used + delta_paid
         deposit_left = max(0.0, deposit_total - deposit_used)
 
-        dep_bq = valid_bq.get("deposit") or {}
-        if bq_paid_used > _PAID_EPS:
+        if bq_paid_used >= _PAID_EPS:
             paid_reason = "bigquery_net_charge"
             first_charge = dep_bq.get("first_charge")
-        elif delta_paid > _PAID_EPS:
+        elif delta_paid >= _PAID_EPS:
             paid_reason = "bonus_expired" if expired else "bonus_exhausted"
 
         bq_today_total = float((valid_bq.get("today") or {}).get("api_usd") or 0.0) + float((valid_bq.get("today") or {}).get("other_usd") or 0.0)
@@ -754,13 +829,13 @@ def gcp_full_status(
             deposit_used = max(0.0, total_used_live - bonus_total)
             deposit_left = max(0.0, deposit_total - deposit_used)
 
-        if deposit_used > _PAID_EPS:
+        if deposit_used >= _PAID_EPS:
             paid_reason = "bonus_expired" if expired else "bonus_exhausted"
 
         today_usd, week_usd, month_usd = v["today"], v["week"], v["month"]
         basis = "живой подсчёт токенов Vertex в боте (для 100% точности по всему GCP сделай сверку или подключи BigQuery)"
 
-    deposit_started = deposit_used > _PAID_EPS
+    deposit_started = deposit_used >= _PAID_EPS
     bonus_pct = round(min(100.0, max(0.0, (bonus_used / bonus_total * 100.0) if bonus_total > 0 else 100.0)), 1)
     deposit_pct = round(min(100.0, max(0.0, (deposit_used / deposit_total * 100.0) if deposit_total > 0 else 0.0)), 1)
 

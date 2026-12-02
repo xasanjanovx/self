@@ -31,9 +31,17 @@ CACHE_S = 1800
 # услуги Google Cloud, которые считаем «API» (Gemini и озвучка/распознавание); всё остальное — «другое»
 API_SERVICE = re.compile(r"vertex|generative language|gemini|ai platform|speech", re.IGNORECASE)
 _TABLE = re.compile(r"^[\w.\-]+$")
-_PAID_EPS = 0.0001
+_PAID_EPS = 0.005  # >= полцента ($0.01 после округления) — отсекает шум округления (Invoice / Rounding Error)
+_ROW_PAID_EPS = 0.0001
 _cache: dict[str, Any] = {"at": 0.0, "data": None}
 _token: dict[str, Any] = {"value": None, "exp": 0.0}
+
+
+def _is_rounding_row(row: dict[str, Any]) -> bool:
+    """Служебные строки округления счёта Google Cloud (например, Invoice / Rounding Error на $0.0001)."""
+    svc = str(row.get("service") or "").strip().lower()
+    sku = str(row.get("sku") or "").strip().lower()
+    return svc == "invoice" or "rounding error" in sku
 
 
 def table() -> str:
@@ -202,16 +210,25 @@ def summarize(
     month = iso[:7]
     promo_used = max(0.0, -sum(r["promo"] for r in rows))       # кредиты в экспорте отрицательные
     by_service: dict[str, float] = {}
+    by_day: dict[str, dict[str, float]] = {}
     paid_candidates: list[tuple[str, dict[str, Any], float]] = []
     export_times: list[str] = []
+    paid_net_total = 0.0
     for r in rows:
         by_service[r["service"]] = by_service.get(r["service"], 0.0) + r["cost"]
         if r.get("last_export_at"):
             export_times.append(str(r["last_export_at"]))
         row_net = float(r["cost"]) + float(r["promo"]) + float(r["other_credits"])
-        if row_net > _PAID_EPS:
-            sort_key = str(r.get("first_paid_at") or f"{r['day']}T00:00:00Z")
-            paid_candidates.append((sort_key, r, row_net))
+        is_rounding = _is_rounding_row(r)
+        day_bucket = by_day.setdefault(r["day"], {"cost_usd": 0.0, "promo_usd": 0.0, "net_usd": 0.0})
+        day_bucket["cost_usd"] += float(r["cost"])
+        day_bucket["promo_usd"] += max(0.0, -float(r["promo"]))
+        if not is_rounding:
+            paid_net_total += row_net
+            day_bucket["net_usd"] += row_net
+            if row_net > _ROW_PAID_EPS:
+                sort_key = str(r.get("first_paid_at") or f"{r['day']}T00:00:00Z")
+                paid_candidates.append((sort_key, r, row_net))
 
     monthly = [r for r in rows if r["day"].startswith(month)]
 
@@ -223,8 +240,8 @@ def summarize(
         }
 
     net_total = sum(r["cost"] + r["promo"] + r["other_credits"] for r in rows)
-    paid_used = max(0.0, net_total)
-    deposit_started = paid_used > _PAID_EPS
+    paid_used = max(0.0, paid_net_total)
+    deposit_started = paid_used >= _PAID_EPS
     first_charge: dict[str, Any] | None = None
     if deposit_started and paid_candidates:
         paid_candidates.sort(key=lambda item: item[0])
@@ -244,6 +261,14 @@ def summarize(
         "month": split(lambda d: d.startswith(month)),
         "last_30d": split(lambda d: d >= month_since),
         "total": split(lambda d: True),
+        "by_day": {
+            day_k: {
+                "cost_usd": round(vals["cost_usd"], 6),
+                "promo_usd": round(vals["promo_usd"], 6),
+                "net_usd": round(max(0.0, vals["net_usd"]), 6),
+            }
+            for day_k, vals in sorted(by_day.items())
+        },
         "credit": {
             "total_usd": round(credit_total_usd, 2),
             "used_usd": round(promo_used, 2),
@@ -251,8 +276,8 @@ def summarize(
         },
         "deposit": {
             "total_usd": round(deposit_total_usd, 2),
-            "used_usd": round(paid_used, 2),
-            "left_usd": round(max(0.0, deposit_total_usd - paid_used), 2),
+            "used_usd": round(paid_used if deposit_started else 0.0, 2),
+            "left_usd": round(max(0.0, deposit_total_usd - (paid_used if deposit_started else 0.0)), 2),
             "started": deposit_started,
             "first_charge": first_charge,
         },

@@ -320,3 +320,64 @@ def test_cloud_parsers_and_html_rendering(fresh):
     assert "$300" in ru and "$30" in ru and "списание началось" in ru
     assert "$300" in uz and "$30" in uz and "yechilish boshlangan" in uz
     assert "Cloud Run" in det
+
+
+def test_invoice_rounding_error_does_not_false_trigger_deposit_started():
+    rows = [
+        {"service": "Invoice", "sku": "Rounding Error", "day": "2026-10-01", "currency": "USD", "cost": 0.000108, "promo": 0.0, "other_credits": 0.0},
+        {"service": "Vertex AI", "sku": "Gemini Flash", "day": "2026-11-01", "currency": "USD", "cost": 0.7397, "promo": -0.7161, "other_credits": -0.0236},
+    ]
+    s = gcp_billing.summarize(rows, date(2026, 12, 2), credit_total_usd=300.0, deposit_total_usd=30.0)
+    assert s["deposit"]["started"] is False
+    assert s["deposit"]["used_usd"] == 0.0
+    assert s["deposit"]["left_usd"] == 30.0
+    assert s["deposit"]["first_charge"] is None
+    assert s["net_cost_usd"] == 0.0
+
+
+def test_partial_bigquery_history_preserves_console_calibration_and_tracks_new_days(fresh, monkeypatch):
+    monkeypatch.setattr(billing, "_today", lambda: "2026-12-02")
+    gcloud.set_trial_dates(start_date=date(2026, 9, 29), expires_at=date(2026, 12, 29))
+    _spend("2026-12-02", 1.00)
+    billing.set_gcp(credit_left_usd=244.42, deposit_left_usd=30.0)
+
+    # День сверки: BigQuery хранит только старый экспорт ($0.72) + Invoice Rounding Error
+    bq_partial = gcp_billing.summarize(
+        [
+            {"service": "Invoice", "sku": "Rounding Error", "day": "2026-10-01", "currency": "USD", "cost": 0.000108, "promo": 0.0, "other_credits": 0.0},
+            {"service": "Vertex AI", "sku": "Gemini", "day": "2026-11-01", "currency": "USD", "cost": 0.74, "promo": -0.72, "other_credits": -0.02},
+        ],
+        date(2026, 12, 2),
+    )
+    st_today = billing.gcp_full_status(bq_data=bq_partial, bq_configured=True, today=date(2026, 12, 2))
+    assert st_today["source"] == "bigquery_hybrid"
+    assert st_today["bonus"]["left_usd"] == pytest.approx(244.42)
+    assert st_today["deposit"]["started"] is False
+    assert st_today["deposit"]["left_usd"] == pytest.approx(30.0)
+
+    # На следующий день BigQuery присылает $1.00 Vertex + $0.30 Cloud TTS (покрыто бонусом)
+    bq_next = gcp_billing.summarize(
+        [
+            {"service": "Vertex AI", "sku": "Gemini", "day": "2026-11-01", "currency": "USD", "cost": 0.74, "promo": -0.72, "other_credits": -0.02},
+            {"service": "Vertex AI", "sku": "Gemini", "day": "2026-12-03", "currency": "USD", "cost": 1.00, "promo": -1.00, "other_credits": 0.0},
+            {"service": "Cloud Text-to-Speech", "sku": "Chirp", "day": "2026-12-03", "currency": "USD", "cost": 0.30, "promo": -0.30, "other_credits": 0.0},
+        ],
+        date(2026, 12, 3),
+    )
+    st_next = billing.gcp_full_status(bq_data=bq_next, bq_configured=True, today=date(2026, 12, 3))
+    assert st_next["bonus"]["left_usd"] == pytest.approx(243.12)
+    assert st_next["deposit"]["started"] is False
+
+    # И как только в BigQuery появляется реальное списание сверх кредитов ($0.25) — $30 срабатывает мгновенно
+    bq_paid = gcp_billing.summarize(
+        [
+            {"service": "Vertex AI", "sku": "Gemini", "day": "2026-11-01", "currency": "USD", "cost": 0.74, "promo": -0.72, "other_credits": -0.02},
+            {"service": "Vertex AI", "sku": "Gemini", "day": "2026-12-03", "currency": "USD", "cost": 0.25, "promo": 0.0, "other_credits": 0.0, "first_paid_at": "2026-12-03T09:15:00Z"},
+        ],
+        date(2026, 12, 3),
+    )
+    st_paid = billing.gcp_full_status(bq_data=bq_paid, bq_configured=True, today=date(2026, 12, 3))
+    assert st_paid["deposit"]["started"] is True
+    assert st_paid["deposit"]["used_usd"] == pytest.approx(0.25)
+    assert st_paid["deposit"]["left_usd"] == pytest.approx(29.75)
+    assert st_paid["deposit"]["first_charge"]["service"] == "Vertex AI"
