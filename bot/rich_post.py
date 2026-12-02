@@ -1,0 +1,213 @@
+"""Telegram Rich Messages (Bot API 10.1/10.2) — оформление вакансий и статей с крупными заголовками,
+списками, встроенным фото и мелким дисклеймером (<footer>), без жёсткого лимита подписи в 1024 знака."""
+from __future__ import annotations
+
+import html
+import json
+import logging
+import re
+from typing import Any
+
+import httpx
+from aiogram import Bot
+from aiogram.types import InlineKeyboardMarkup
+
+from . import image_gen
+from . import vacancy as vac
+from .ai import VacancyData
+
+logger = logging.getLogger(__name__)
+
+_client: httpx.AsyncClient | None = None
+
+
+def _http() -> httpx.AsyncClient:
+    global _client
+    if _client is None or _client.is_closed:
+        _client = httpx.AsyncClient(timeout=httpx.Timeout(45.0, connect=15.0))
+    return _client
+
+
+def _h(value: str) -> str:
+    return html.escape(str(value or ""), quote=False)
+
+
+def _tel_href(phone: str) -> str:
+    digits = re.sub(r"[^\d+]", "", phone)
+    return digits if digits.startswith("+") else f"+{digits}" if digits else phone
+
+
+def format_vacancy_rich_html(
+    data: VacancyData,
+    *,
+    has_banner: bool = True,
+    footer_url: str = "https://t.me/ishdasiz",
+) -> str:
+    """Rich HTML (Bot API 10.2) для поста вакансии:
+      • встроенное фото сверху (tg://photo?id=banner)
+      • крупный заголовок <h1>
+      • подсвеченная зарплата <mark> + ключевые поля
+      • структурированные секции <h3> + <ul><li> (без обрезки на 1024 знака!)
+      • кликабельные телефоны <a href="tel:..."> и @telegram
+      • разделитель <hr/> и мелкий дисклеймер/подпись в <footer>
+    """
+    blocks: list[str] = []
+    if has_banner:
+        blocks.append('<img src="tg://photo?id=banner"/>')
+
+    blocks.append(f"<h1>{_h(data.headline or 'Xodim kerak')}</h1>")
+
+    if data.intro:
+        blocks.append(f"<p><i>{_h(data.intro)}</i></p>")
+
+    # Ключевые факты: зарплата подсвечена <mark>, регион/компания/адрес/график — компактным блоком
+    meta_lines: list[str] = []
+    if data.salary:
+        meta_lines.append(f"💰 <b>Oylik maosh:</b> <mark><b>{_h(data.salary)}</b></mark>")
+    if data.company:
+        meta_lines.append(f"🏢 <b>Kompaniya:</b> <b>{_h(data.company)}</b>")
+    region_tag = (data.region_tag or vac.VACANCY_DEFAULT_REGION_TAG).upper()
+    loc_line = f"📍 <b>Hudud:</b> {_h(region_tag)}"
+    if data.address:
+        loc_line += f" — {_h(data.address)}"
+    meta_lines.append(loc_line)
+    if data.schedule:
+        meta_lines.append(f"🕔 <b>Ish vaqti:</b> {_h(data.schedule)}")
+    if meta_lines:
+        blocks.append("<blockquote>" + "<br>".join(meta_lines) + "</blockquote>")
+
+    def _add_list(title: str, items: list[str]) -> None:
+        clean = [str(it).strip() for it in items if str(it or "").strip()]
+        if not clean:
+            return
+        li = "".join(f"<li>{_h(it)}</li>" for it in clean)
+        blocks.append(f"<h3>{_h(title)}</h3>\n<ul>{li}</ul>")
+
+    _add_list("⚠️ Talablar", data.requirements)
+    _add_list("📌 Vazifalar", data.duties)
+    _add_list("✅ Qulayliklar", data.benefits)
+    for sec in data.extra_sections:
+        _add_list(f"🔹 {sec.title.rstrip(':')}", sec.items)
+
+    # Контакты
+    contact_lines: list[str] = []
+    if data.phone:
+        phone_links = []
+        for raw_p in [p.strip() for p in data.phone.split("|") if p.strip()]:
+            href = _tel_href(raw_p)
+            phone_links.append(f'<a href="tel:{_h(href)}"><b>{_h(raw_p)}</b></a>')
+        if phone_links:
+            contact_lines.append("📞 <b>Telefon:</b> " + "  ·  ".join(phone_links))
+    if data.telegram:
+        tg_handle = data.telegram if data.telegram.startswith("@") else f"@{data.telegram}"
+        contact_lines.append(f"✈️ <b>Telegram:</b> {_h(tg_handle)}")
+    if contact_lines:
+        blocks.append("<h3>Aloqa</h3>\n<p>" + "<br>".join(contact_lines) + "</p>")
+
+    blocks.append("<hr/>")
+    disclaimer = (
+        "❗️E'lonlardagi ma'lumotlar uchun kanal ma'muriyati javobgar emas. "
+        "Shaxsiy ma'lumotlaringizni bermang, ish beruvchi pul so'rasa — adminni ogohlantiring. Ogoh bo'ling!"
+    )
+    safe_url = html.escape(footer_url or "https://t.me/ishdasiz", quote=True)
+    blocks.append(
+        f'<footer>{_h(disclaimer)}<br><br>'
+        f'➡️ <a href="{safe_url}"><b>ISHDASIZ</b></a> — Tez va oson ish toping!</footer>'
+    )
+    return "\n".join(blocks)
+
+
+def _dump_markup(markup: InlineKeyboardMarkup | dict[str, Any] | None) -> dict[str, Any] | None:
+    if markup is None:
+        return None
+    if isinstance(markup, dict):
+        return markup
+    return markup.model_dump(exclude_none=True)
+
+
+def _extract_photo_file_id(msg_obj: dict[str, Any]) -> str | None:
+    # В обычном Message — photo[-1].file_id; в RichMessage медиа может лежать внутри rich_message.blocks
+    photos = msg_obj.get("photo")
+    if isinstance(photos, list) and photos:
+        fid = photos[-1].get("file_id")
+        if fid:
+            return str(fid)
+    rm = msg_obj.get("rich_message") or {}
+    for blk in rm.get("blocks") or []:
+        if not isinstance(blk, dict):
+            continue
+        p = blk.get("photo")
+        if isinstance(p, list) and p and p[-1].get("file_id"):
+            return str(p[-1]["file_id"])
+    return None
+
+
+async def send_rich_message(
+    bot_token: str,
+    chat_id: int | str,
+    html_body: str,
+    *,
+    image: bytes | str | None = None,
+    reply_markup: InlineKeyboardMarkup | dict[str, Any] | None = None,
+    disable_notification: bool = False,
+) -> dict[str, Any]:
+    """Отправка через Bot API 10.1/10.2 `sendRichMessage` (поддерживает и bytes, и file_id)."""
+    url = f"https://api.telegram.org/bot{bot_token}/sendRichMessage"
+    rich_obj: dict[str, Any] = {"html": html_body}
+    files: dict[str, Any] | None = None
+
+    if isinstance(image, bytes):
+        try:
+            image = image_gen.normalize_for_telegram(image)
+        except Exception:
+            pass
+        rich_obj["media"] = [{"id": "banner", "media": {"type": "photo", "media": "attach://banner_img"}}]
+        files = {"banner_img": ("vacancy.jpg", image, "image/jpeg")}
+    elif isinstance(image, str) and image.strip():
+        rich_obj["media"] = [{"id": "banner", "media": {"type": "photo", "media": image.strip()}}]
+
+    form: dict[str, str] = {
+        "chat_id": str(chat_id),
+        "rich_message": json.dumps(rich_obj, ensure_ascii=False),
+    }
+    if disable_notification:
+        form["disable_notification"] = "true"
+    dumped_kb = _dump_markup(reply_markup)
+    if dumped_kb:
+        form["reply_markup"] = json.dumps(dumped_kb, ensure_ascii=False)
+
+    http = _http()
+    if files:
+        resp = await http.post(url, data=form, files=files)
+    else:
+        payload: dict[str, Any] = {"chat_id": chat_id, "rich_message": rich_obj}
+        if disable_notification:
+            payload["disable_notification"] = True
+        if dumped_kb:
+            payload["reply_markup"] = dumped_kb
+        resp = await http.post(url, json=payload)
+
+    data = resp.json()
+    if not data.get("ok"):
+        raise RuntimeError(f"sendRichMessage failed ({data.get('error_code', resp.status_code)}): {data.get('description', resp.text[:200])}")
+    return dict(data.get("result") or {})
+
+
+async def send_rich_vacancy(
+    bot: Bot,
+    chat_id: int | str,
+    data: VacancyData,
+    *,
+    image: bytes | str | None = None,
+    reply_markup: InlineKeyboardMarkup | None = None,
+    footer_url: str = "https://t.me/ishdasiz",
+) -> tuple[list[int], str | None, int]:
+    """Опубликовать вакансию как Rich-статью (Bot API 10.2) → (ids, file_id, post_id)."""
+    html_body = format_vacancy_rich_html(data, has_banner=image is not None, footer_url=footer_url)
+    msg = await send_rich_message(bot.token, chat_id, html_body, image=image, reply_markup=reply_markup)
+    mid = int(msg.get("message_id") or 0)
+    fid = _extract_photo_file_id(msg) or (image if isinstance(image, str) else None)
+    return ([mid] if mid else []), fid, mid
+
+
+__all__ = ["format_vacancy_rich_html", "send_rich_message", "send_rich_vacancy"]

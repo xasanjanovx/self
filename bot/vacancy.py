@@ -309,303 +309,324 @@ DESIGNS: list[dict] = [
     {
         "id": "gold_black",
         "fit": (),
-        "style": ("Deep black / charcoal background with a warm cinematic gradient. Signature accent: rich GOLD-YELLOW (#FFC400) with a subtle "
-                  "metallic gradient and soft glow; secondary text pure white; thin gold outlines; dark glass rounded cards. Ultra-bold "
-                  "geometric sans for the headline, clean sans for details."),
-        "layout": ("The left ~55% is the text column over a smooth dark gradient that blends seamlessly into the photo that bleeds to the right "
-                   "edge. Huge headline at the top-left, the pill under it, then the salary and schedule cards (side by side or stacked), "
-                   "the location row, the contact card at the bottom-right over the photo, the round badge in the top-right corner."),
-        "photo": ("One confident person, waist-up, looking at the camera, in the real working environment of this job; warm window light, shallow "
-                  "depth of field."),
+        "style": ("Ultra-luxurious obsidian-black velvet backdrop with dramatic volumetric amber lighting and molten GOLD-YELLOW (#FFC400) metallic "
+                  "typography with crisp specular highlights; pure white micro-copy; ultra-thin luminous gold hairlines and smoked smoked-glass accents; "
+                  "high-fashion luxury billboard aesthetic — rich, deep, saturated."),
+        "layout": ("Cinematic asymmetric split: monumental two-line display headline anchors the left ~54% and subtly tucks behind the subject's "
+                   "shoulder for 3D depth; compact accent pill under the headline; oversized sculpted salary centerpiece; sleek frameless schedule & "
+                   "location lines (no clunky boxes); clean glass contact strip bottom-right; minimal round accent badge top-right."),
+        "photo": ("Candid editorial portrait of one charismatic Uzbek professional in authentic tailored work attire, shot on 85mm f/1.4 with warm "
+                  "golden rim light and deep architectural bokeh behind them — natural confident expression, never stiff stock pose."),
     },
     {
         "id": "fastfood_red",
         "fit": ("oshpaz", "povar", "ofitsiant", "donarchi", "kafe", "restoran", "fast food", "barista", "pitsa", "pizza", "shashlik",
                 "qandolat", "повар", "официант", "кафе", "ресторан", "пекар", "кондитер", "bufet", "oshxona"),
-        "style": ("Black background with fiery warm lighting; accents RED (#E02424) and golden YELLOW (#FFC400); white text; heavy "
-                  "condensed italic headline; red ribbon labels with a slanted edge; a diagonal yellow corner shape."),
-        "layout": ("Headline top-left in white and yellow; the pill as a red slanted ribbon label; the salary in a bold black box with a red "
-                   "tab over the lower right of the photo; a dark horizontal information strip along the bottom made of three columns "
-                   "(schedule | perks | contact) that starts to the right of the reserved logo corner; the location sits in the yellow "
-                   "corner shape in the top-right; the age badge, if any, next to it."),
-        "photo": ("Dynamic action shot of the worker doing the job (cooking, serving, steam, warm sparks of light), photo fills the right and "
-                  "centre, shallow depth of field."),
+        "style": ("Rich culinary-campaign cinema look: deep espresso-black shadows illuminated by fiery crimson RED (#E02424) and sizzling saffron "
+                  "GOLD (#FFC400); gleaming condensation, rising aromatic steam and embers; razor-sharp condensed display typography with subtle glow."),
+        "layout": ("Monumental two-line white-and-gold headline top-left with dramatic red slanted accent ribbon beneath; bold floating salary "
+                   "callout in fiery gold over deep dark vignette; sleek bottom-right editorial strip (starting well right of the reserved logo "
+                   "corner) carrying schedule, perks and contact cleanly; location tag nestled top-right."),
+        "photo": ("Dynamic commercial food-and-chef action shot: a passionate Uzbek chef or barista mid-craft with rising steam, sizzling firelight "
+                  "or rich crema in warm tungsten backlight, shallow cinematic depth of field, ultra-appetizing saturated color grading."),
     },
     {
         "id": "neon_green",
         "fit": ("sotuv", "savdo", "menejer", "operator", "call", "marketing", "agent", "sales", "менеджер", "продаж", "оператор"),
-        "style": ("Near-black background with an emerald-black gradient; neon LIME-GREEN accent (#9BE000) with a glow; white text; modern "
-                  "rounded geometric sans; frosted glass cards with a soft green glow; a flowing lime swoosh wave in the bottom-right corner."),
-        "layout": ("Small hashtag chip top-left; huge headline on two lines (white + lime) on the left; three equal glass cards in a row "
-                   "(salary, schedule, location); the pill and the contact block as a lime pill-shaped button with the Telegram icon and "
-                   "handle plus the phone next to it near the bottom centre-right; the photo takes the right half."),
-        "photo": ("Two confident smiling colleagues in the foreground, a modern open-space office with a busy team softly blurred behind them."),
+        "style": ("High-energy fintech campaign aesthetic: deep obsidian-emerald gradient with electric neon LIME-GREEN (#9BE000) light beams and "
+                  "crisp rim illumination; bold wide grotesque display type; translucent dark acrylic frosted glass highlights; zero clutter."),
+        "layout": ("Minimal hashtag top-left; colossal white + lime headline commanding the left half; oversized high-contrast salary centerpiece "
+                   "inside a razor-thin glowing glass pill; compact schedule & location line beneath; sleek lime-accent contact bar bottom-right; "
+                   "cinematic subject filling the right half with overlapping depth."),
+        "photo": ("Authentic candid shot of two sharp, energetic Uzbek specialists in a sleek sunlit glass modern office with subtle emerald ambient "
+                  "lighting and bustling blurred city skyline behind, Leica-like natural skin tones and crisp sharpness."),
     },
     {
         "id": "clean_teal",
         "fit": ("shifokor", "klinika", "hamshira", "vrach", "stomatolog", "dorixona", "apteka", "laborant", "врач", "клиник", "медсестр",
-                "аптек", "stomatolog", "o'qituvchi", "tarbiyachi", "учител", "воспитател"),
-        "style": ("Bright, clean, trustworthy look: white background with soft teal-turquoise (#14A3A8) accents and a deep navy (#0B2A4A) "
-                  "headline; soft shadows; light rounded cards with thin teal outlines; a friendly humanist sans."),
-        "layout": ("The left ~52% is a white panel with a smooth curved right edge overlapping the photo: large navy + teal headline, the "
-                   "pill, two info cards side by side with round teal icon badges, the location row and the perks as compact bullet "
-                   "columns with small teal check icons; the contact card as a wide teal rounded bar across the lower part of the photo side."),
-        "photo": ("A friendly smiling professional in clean work clothes at a bright, airy, modern reception or clinic interior."),
+                "аптек", "o'qituvchi", "tarbiyachi", "учител", "воспитател"),
+        "style": ("Premium Swiss-editorial medical/education campaign: luminous alabaster white bathed in soft morning daylight, vibrant TEAL "
+                  "(#0E9FA8) and deep midnight NAVY (#0B2A4A) typography, subtle architectural glass refractions, calm authoritative luxury."),
+        "layout": ("Clean editorial split: sunlit architectural backdrop fading softly to airy white on the left ~54%, monumental navy + teal "
+                   "headline, prominent teal salary accent block, crisp aligned typographic rows for schedule/location/perks with hairline dividers, "
+                   "solid navy-teal contact pill anchored bottom-right."),
+        "photo": ("Warm magazine-grade portrait of a trustworthy smiling Uzbek doctor or educator in crisp attire inside a bright sunlit modern "
+                  "glass clinic or academy, soft natural window light, rich lens bokeh."),
     },
     {
         "id": "worker_left_dark",
         "fit": ("qurilish", "elektrik", "usta", "payvand", "zavod", "seh", "haydovchi", "kuryer", "ombor", "xavfsizlik", "quruvchi",
                 "santexnik", "mexanik", "slesar", "stroit", "электр", "водител", "курьер", "склад", "охран", "сварщ"),
-        "style": ("Dark navy-black with a strong industrial feel; accent GOLD-YELLOW (#FFC400) with subtle safety-stripe details; thick "
-                  "condensed italic headline; faint haze and warm sparks."),
-        "layout": ("Mirrored layout: the full-height photo of the worker fills the LEFT ~48% (its lower-left area dark and calm), the text "
-                   "column is on the RIGHT: tag chip, huge two-line headline (white + yellow), a salary card with a big number, the "
-                   "schedule card, the location row with a pin icon, the contact card at the bottom-right, the round badge top-right."),
-        "photo": ("Dramatic cinematic shot of one worker in protective gear (hard hat, gloves) mid-task, strong rim light and warm sparks."),
+        "style": ("Epic industrial cinema billboard: deep steel-midnight shadows cut by blazing AMBER-GOLD (#FFC400) rim lights, dramatic volumetric "
+                  "sparks and atmospheric haze; towering condensed display typography with gritty metallic polish."),
+        "layout": ("Mirrored cinematic composition: heroic full-height portrait fills the LEFT ~48% (lower-left corner kept dark, calm and empty for "
+                   "the logo), dramatic dark gradient carries the RIGHT column — monumental white + gold headline, oversized bold salary highlight, "
+                   "clean schedule/location rows, and crisp contact bar bottom-right."),
+        "photo": ("Cinematic movie-poster shot of a skilled Uzbek master craftsman or engineer in real protective gear mid-action, dramatic rim light, "
+                  "subtle flying warm sparks and rich industrial texture, shot on 50mm anamorphic lens."),
     },
     {
         "id": "red_white_bold",
         "fit": ("ishchi", "ishlab chiqarish", "tikuvchi", "yig'uvchi", "sex", "paketlov", "фабрик", "рабоч", "швея", "упаков", "grunt"),
-        "style": ("Clean WHITE background with bold RED (#D7191C) and black condensed type, flat vector accents (megaphone icon, speech "
-                  "burst), a catalogue-like corporate look; a red wave along the bottom edge that rises only on the right side."),
-        "layout": ("A megaphone icon top-left; the headline in two lines (red, then black) on the upper left; the salary inside a red rounded "
-                   "rectangle with a white money icon; the contact lines as outlined rounded rows with red icon badges; the photo of the "
-                   "people at the bottom-right standing in front of the red wave."),
-        "photo": ("Two smiling workers in company uniforms and hard hats, arms crossed, cut out cleanly on the white background."),
+        "style": ("Iconic Swiss-modernist poster campaign: crisp warm-white gallery paper meets explosive SIGNAL RED (#E11D25) and jet-black "
+                  "oversized grotesque typography; bold kinetic red ribbon sweep; punchy contemporary advertising polish."),
+        "layout": ("Oversized two-tone red and black headline dominating top-left; high-impact solid red salary badge with crisp white numerals; "
+                   "clean editorial schedule & location strip; dynamic candid photo anchored on the right overlapping a sweeping red graphic band; "
+                   "sleek black-and-red contact bar bottom-right."),
+        "photo": ("Vibrant editorial shot of cheerful Uzbek production specialists in neat modern uniforms at a bright contemporary facility, "
+                  "natural authentic movement and warm daylight — crisp, lively, never stiff clip-art."),
     },
     {
         "id": "navy_cyan_tech",
         "fit": ("bank", "kredit", "moliya", "buxgalter", "dasturchi", "programmist", "kompyuter", "банк", "кредит", "бухгалтер",
                 "программист", "mikromoliya", "kassir", "inkassator"),
-        "style": ("Deep midnight-navy to electric-blue gradient with a subtle hexagon / data-grid pattern and glowing CYAN (#27E1FF) accents; "
-                  "futuristic but friendly; white text; geometric sans; thin glowing lines and soft lens flares."),
-        "layout": ("The photo of the person on the right with a cyan rim light and glowing circuit-line decorations fading out of it; text on "
-                   "the left: huge white headline with a cyan second line, the pill as a glowing outlined capsule, the info cards as "
-                   "translucent glass panels with cyan icons, the contact card at the bottom-right."),
-        "photo": ("One smiling professional at a desk with a laptop or monitor glow, cool blue ambient light with a cyan rim light."),
+        "style": ("Ultra-modern Apple/Stripe-inspired fintech visual: deep sapphire-obsidian space with luminous ELECTRIC CYAN (#22D3EE) and cobalt "
+                  "aurora light refractions; razor-sharp geometric sans typography, translucent dark frosted glass surfaces."),
+        "layout": ("Left half carries colossal white + cyan display typography over smooth midnight sapphire gradient, luminous salary centerpiece, "
+                   "clean minimal typographic rows for schedule and location; right half features glowing cyan-rim portrait with subtle light-prism "
+                   "bokeh; sleek glowing contact capsule bottom-right."),
+        "photo": ("Polished editorial shot of a sharp smiling Uzbek finance or IT specialist in a sleek glass-walled modern tower at blue hour, "
+                  "subtle monitor glow and crisp cyan rim light, ultra-clean studio depth."),
     },
     {
         "id": "sunset_orange",
         "fit": ("do'kon", "sotuvchi", "kiyim", "kosmetika", "go'zallik", "bolalar", "moda", "magazin", "мага", "продавец", "одежд", "salon",
                 "konsultant", "консультант"),
-        "style": ("Vibrant sunset gradient (orange #FF7A18 → hot pink #FF2E63 → deep purple), energetic and glossy; white text with soft "
-                  "shadows; chunky rounded sans; confetti-like geometric shapes and a big diagonal split."),
-        "layout": ("A bold diagonal split: the gradient with the text on the left; the cut-out person on the right overlapping the diagonal "
-                   "and slightly the end of the headline; the pill as a white capsule with colourful text; info cards as white rounded cards "
-                   "with gradient icon badges; the contact as a white pill at the bottom-right."),
-        "photo": ("A cheerful person cut out with a soft white outline and glow, dynamic friendly pose, hints of a shop or salon behind."),
+        "style": ("High-fashion lifestyle retail campaign: rich sunset tangerine (#FF6B00) melting into vibrant magenta (#FF2E63) and deep plum; "
+                  "glossy editorial typography in pure white; radiant golden-hour sheen and bold modern color energy."),
+        "layout": ("Dynamic full-bleed lifestyle visual with lush warm sunset gradient veil on the left: huge crisp white headline, glowing pill "
+                   "tagline, bold salary hero block, airy schedule/location details, and high-contrast white contact pill bottom-right."),
+        "photo": ("Editorial fashion-retail portrait of a stylish, radiant Uzbek consultant inside a sunlit designer boutique with warm bokeh "
+                  "lights, genuine warm smile, glossy magazine color grading."),
     },
     {
         "id": "emerald_cream",
         "fit": ("mehmonxona", "hotel", "administrator", "resepshn", "reception", "salon", "ofitsiant", "администратор", "ресепшн",
                 "gostinitsa", "menejer-administrator"),
-        "style": ("Premium emerald-green (#0F5C4A) and warm cream (#F6EFE0) with fine brass-gold (#C9A24B) lines; elegant: a refined serif "
-                  "headline mixed with a clean sans; a subtle paper texture and a thin ornamental frame."),
-        "layout": ("A cream panel on the left carries the text: the headline in deep green serif with the second line in gold, the pill, "
-                   "details as elegant rows with thin line icons separated by hairlines; the photo on the right inside a tall arch-shaped "
-                   "frame with a soft green glow; the contact in an emerald rounded rectangle at the bottom-right."),
-        "photo": ("An elegant, warm, upscale environment; one polished smiling person in smart business-casual or a neat uniform."),
+        "style": ("Five-star hospitality editorial: deep velvet EMERALD (#0C4A3E) paired with warm ivory-cream (#F7F0E2) and brushed champagne GOLD "
+                  "(#D4AF37); refined high-contrast editorial serif headline paired with ultra-clean modern sans; tactile luxury."),
+        "layout": ("Refined architectural split: lush cream editorial panel on the left with emerald + gold serif headline, delicate brass rule, "
+                   "bold gold-accent salary highlight, crisp aligned details; tall arched framed luxury portrait on the right; rich emerald contact "
+                   "bar bottom-right."),
+        "photo": ("Warm five-star boutique hotel or luxury lounge portrait of a polished welcoming Uzbek host in impeccable attire, soft golden "
+                  "chandelier bokeh, Architectural Digest color grade."),
     },
     {
         "id": "purple_glass",
         "fit": (),
-        "style": ("Rich violet (#5B2EFF) to deep indigo to magenta (#C026D3) gradient with glassmorphism: frosted translucent cards, soft "
-                  "glowing orbs and light streaks; white text; a modern rounded sans."),
-        "layout": ("The photo of the person inside a large circle with a glowing ring on the right-centre, partly overlapping the headline "
-                   "block; text on the left; frosted glass cards for salary and schedule; the contact in a glowing pill at the bottom-right."),
-        "photo": ("A friendly person in a bright modern setting, framed in a circle, soft bokeh."),
+        "style": ("Vibrant contemporary digital-brand campaign: rich royal ultraviolet (#5B2EFF) to deep obsidian-magenta (#C026D3) volumetric "
+                  "glow, liquid 3D glass prism light streaks, pure white bold geometric typography, ultra-polished modern feel."),
+        "layout": ("Full-bleed saturated twilight backdrop with luminous depth; colossal white headline top-left, frosted glass salary hero strip, "
+                   "clean frameless schedule & location line, candid subject glowing softly on the right with subtle magenta rim light, frosted "
+                   "contact pill bottom-right."),
+        "photo": ("Crisp modern editorial portrait of a charismatic young Uzbek professional in a stylish contemporary studio with vibrant purple "
+                  "and warm tungsten cinema lighting, rich shallow depth of field."),
     },
     {
         "id": "yellow_pop",
         "fit": ("kuryer", "yetkazib", "haydovchi", "taksi", "talaba", "kurier", "курьер", "студент", "promouter", "targ'ibotchi"),
-        "style": ("Bold BRAND-YELLOW (#FFD400) background with thick black type and black geometric blocks — a high-contrast pop-poster look; "
-                  "a black diagonal band; star-burst stickers and hand-drawn arrows; a chunky heavy grotesque headline."),
-        "layout": ("The headline huge in black on yellow at the top-left; the salary inside a black star-burst sticker overlapping the photo; "
-                   "a black diagonal band carries the schedule and perks in yellow and white; the contact card black with yellow text at the "
-                   "bottom-right; the person cut out on the right with a thick sticker outline."),
-        "photo": ("An energetic cheerful person, cut-out sticker style with a thick white-and-black outline."),
+        "style": ("Explosive urban street-campaign billboard (Nike/Yandex energy): saturated TAXI YELLOW (#FFD000) and jet-black bold kinetic "
+                  "typography, crisp graphic diagonal momentum, ultra-high contrast, vibrant youthful pulse."),
+        "layout": ("Monumental chunky black display headline top-left; bold inverted black-on-yellow salary block; sharp diagonal energy cut "
+                   "separating clean schedule/location details from a dynamic action shot on the right; sleek jet-black contact strip bottom-right."),
+        "photo": ("Energetic sunlit street-photography action shot of a joyful young Uzbek courier or specialist in motion with crisp urban depth "
+                  "and warm sunlight — authentic, dynamic, zero cheap clip-art."),
     },
     {
         "id": "editorial_light",
         "fit": (),
-        "style": ("Minimal editorial magazine look: off-white paper (#F4F1EA), a huge black sans-serif headline with tight tracking, one bold "
-                  "accent colour (vermilion #FF4B2B), thin black rules, generous white space, small-caps labels."),
-        "layout": ("A huge headline across the top-left in black with the second line in vermilion; a large circular photo cut-out on the right "
-                   "overlapping a thin ring; the details in a clean grid below separated by thin rules with small outlined icons; the "
-                   "contact line at the bottom-right with a vermilion underline; the age badge as a vermilion circle."),
-        "photo": ("A natural lifestyle portrait in soft daylight, a relaxed smile, the working environment gently blurred."),
+        "style": ("Award-winning Kinfolk/Monocle editorial poster: warm tactile ivory paper (#F5F1E8), colossal jet-black grotesque typography with "
+                  "tight tracking, ONE electric vermilion (#FF3B1D) accent, crisp architectural hairlines, generous breathing room."),
+        "layout": ("Full-bleed sunlit editorial photography fading cleanly into warm paper on the left: huge black + vermilion headline, prominent "
+                   "vermilion salary centerpiece, minimal hairline-separated schedule & location grid, crisp black-and-vermilion contact strip "
+                   "bottom-right."),
+        "photo": ("Natural daylight editorial portrait shot on medium-format film, authentic relaxed smile in a tasteful modern workspace, soft "
+                  "organic shadows and rich natural color palette."),
     },
     {
         "id": "sky_clean",
         "fit": ("kassir", "operator", "administrator", "qabulxona", "оператор", "кассир", "секретар", "kotib"),
-        "style": ("Light airy sky-blue (#2E9BFF) and white palette, friendly corporate look; soft cloud-like gradients and gentle shadows; deep navy "
-                  "(#0B2A5B) headline with the second line in sky blue; rounded geometric sans; light rounded cards with thin blue outlines."),
-        "layout": ("A white-to-sky-blue gradient background; headline top-left; the photo of the person on the right inside a soft rounded "
-                   "rectangle with a pale blue shadow; the info cards as white rounded cards with blue circular icons; the contact as a solid "
-                   "blue rounded bar at the bottom of the text column."),
-        "photo": "A cheerful professional in a bright modern office, soft daylight, clean and friendly.",
+        "style": ("Crisp modern daylight tech-brand campaign: radiant azure SKY BLUE (#0088FF) and pure crisp white with soft atmospheric sunlight "
+                  "and deep sapphire (#0A2458) headline typography — clean, airy, unmistakably premium."),
+        "layout": ("Bright architectural studio backdrop fading smoothly into airy white on the left: commanding sapphire + azure headline, vibrant "
+                   "blue salary highlight pill, uncluttered schedule & location lines, crisp blue contact bar bottom-right."),
+        "photo": ("Bright, natural editorial portrait of an approachable smiling Uzbek specialist in a sun-drenched contemporary office with clean "
+                  "blue-sky glass reflections and soft depth of field."),
     },
     {
         "id": "orange_black_bold",
         "fit": ("haydovchi", "kuryer", "yuk", "dispetcher", "logist", "водител", "курьер", "логист", "ekspeditor"),
-        "style": ("Black background with a bold ORANGE (#FF6A00) accent and diagonal hazard-like stripes; sporty, energetic; white text; heavy "
-                  "condensed italic headline; sharp slanted label shapes; subtle speed lines."),
-        "layout": ("The headline huge at the top-left in white with the second line in orange; slanted orange label for the pill; the salary in a "
-                   "slanted black card with an orange outline; schedule and location as compact rows; the photo of the person bursting out of the "
-                   "right side, overlapping a diagonal orange stripe; the contact card at the bottom-right."),
-        "photo": "A dynamic worker in action with a vehicle or cargo, strong side light, motion feeling.",
+        "style": ("High-octane motorsport-grade campaign: deep carbon black with blazing TANGERINE ORANGE (#FF5E00) kinetic light trails, subtle "
+                  "speed-blur motion and sculpted bold italic display typography."),
+        "layout": ("Colossal white + orange slanted display headline top-left; glowing orange-accent salary centerpiece; streamlined horizontal meta "
+                   "line for schedule & location; dramatic dynamic subject bursting across the right frame; crisp contact bar bottom-right."),
+        "photo": ("Cinematic action shot of a confident Uzbek driver or logistics pro beside a sleek modern vehicle or hub at golden dusk, dramatic "
+                  "headlight/rim illumination and vivid motion energy."),
     },
     {
         "id": "teal_dark_gradient",
         "fit": ("marketing", "smm", "dizayner", "дизайн", "reklama xodimi", "kontent"),
-        "style": ("Dark teal (#052B2F) to near-black gradient with fresh MINT (#3CF2C0) accents and soft glows; modern, calm and confident; white "
-                  "text; clean rounded sans; glass cards with mint hairlines."),
-        "layout": ("Text on the left over the dark teal gradient; the photo on the right fading into the gradient with a mint rim light; the "
-                   "headline in white with a mint second line; the pill as a mint outlined capsule; two glass info cards; the contact card with "
-                   "mint icons at the bottom-right."),
-        "photo": "A relaxed smiling creative professional with a laptop in a stylish studio, teal and warm accent lights.",
+        "style": ("Boutique creative-agency poster: deep midnight-teal (#042429) bathed in luminous aurora MINT (#2EF2BE) glow; sculptural bold "
+                  "modern typography; sleek minimal glassmorphism and subtle grain texture."),
+        "layout": ("Atmospheric dark teal gradient carrying giant white + mint headline on the left, luminous mint salary accent, refined minimal "
+                   "schedule/location details; editorial creative subject lit with soft mint + warm rim light on the right; sleek contact bar "
+                   "bottom-right."),
+        "photo": ("Stylish candid portrait of a creative Uzbek designer or marketer in a modern studio with moody teal and warm lamp lighting, "
+                  "cinematic shallow focus."),
     },
     {
         "id": "rose_beauty",
         "fit": ("go'zallik", "salon", "sartarosh", "ustoz", "manikyur", "kosmetolog", "парикмах", "маникюр", "косметолог", "stilist", "massaj"),
-        "style": ("Soft blush pink (#FFD6E0) and rose-gold (#C9847A) with warm cream highlights; elegant and feminine; deep plum (#4A1942) "
-                  "headline; a refined sans with a touch of script for the pill; soft glow, petals or sparkles, rounded cards with rose-gold outlines."),
-        "layout": ("A pastel gradient background; the headline top-left in plum with the second line in rose-gold; the photo on the right inside a "
-                   "tall rounded arch with a soft glow; info cards as white frosted cards with rose-gold icons; the contact as a rose-gold pill "
-                   "at the bottom-right."),
-        "photo": "A smiling stylish person in a bright beauty salon, soft flattering light, shallow depth of field.",
+        "style": ("Luxury Vogue-beauty editorial campaign: luminous silk blush (#FFE0E8), warm champagne-rose gold (#C87D75) and deep velvet plum "
+                  "(#3B1234) typography; soft sunlit shimmer, pristine glossy magazine polish."),
+        "layout": ("Dreamy pastel editorial spread: graceful plum + rose-gold headline top-left, luminous rose-gold salary centerpiece, delicate "
+                   "typographic schedule/location lines, glowing beauty portrait framed softly on the right, silk-pill contact bar bottom-right."),
+        "photo": ("High-fashion beauty editorial portrait of a radiant Uzbek stylist or cosmetologist in an upscale sunlit luxury salon, soft "
+                  "flattering studio glow, flawless editorial lighting."),
     },
     {
         "id": "forest_natural",
         "fit": ("fermer", "dehqon", "bog'bon", "issiqxona", "qishloq", "agro", "ферм", "агроном", "chorvachilik", "paxta", "sut"),
-        "style": ("Natural deep forest-green (#14532D) and fresh leaf-green (#7BD35B) with warm earthy beige; organic and trustworthy; cream "
-                  "(#F7F1E1) text and headline with a leaf-green second line; subtle leaf and grain textures; rounded cards."),
-        "layout": ("Text on the left over a textured dark-green panel; the photo on the right with an organic wavy edge; info cards as cream "
-                   "rounded cards with green line icons; the contact in a leaf-green rounded bar bottom-right."),
-        "photo": "A smiling farm or greenhouse worker outdoors in golden light with crops or fresh produce behind.",
+        "style": ("Rich organic National-Geographic campaign: deep botanical FOREST GREEN (#0F4625), sunlit leaf-lime (#7AD64E) and warm cream "
+                  "(#FAF3E3); rich sunlit foliage depth and sturdy modern display typography."),
+        "layout": ("Lush sunlit outdoor photography anchored right, fading into deep rich botanical green on the left: huge cream + leaf-green "
+                   "headline, vivid sunlit salary highlight, crisp schedule/location lines, organic green contact bar bottom-right."),
+        "photo": ("Golden-hour editorial portrait of a proud smiling Uzbek agronomist or greenhouse specialist surrounded by lush vibrant greenery "
+                  "and sunlit produce, rich natural cinema tones."),
     },
     {
         "id": "royal_blue_gold",
         "fit": ("xavfsizlik", "qo'riqchi", "guard", "охран", "inspektor", "nazoratchi", "yurist", "advokat", "юрист", "kuzatuvchi"),
-        "style": ("Deep ROYAL BLUE (#0A1F5C) with gold (#D4AF37) details; premium, trustworthy, authoritative; white text; a classic strong sans "
-                  "headline; subtle shield / geometric watermark; fine gold lines and corner ornaments."),
-        "layout": ("A centred-left composition: headline top-left in white with a gold second line; the photo on the right in a gold-outlined "
-                   "frame; the info as three equal navy cards with gold icons in a row under the headline; the contact card with a gold border at "
-                   "the bottom-right."),
-        "photo": "A confident, calm professional in a smart uniform or suit, upright posture, serious but friendly look.",
+        "style": ("Prestigious executive campaign: deep ROYAL SAPPHIRE (#071A4D) with brushed imperial GOLD (#E0B84C) typography and subtle "
+                  "architectural light shafts — authoritative, dignified, ultra-sharp."),
+        "layout": ("Executive editorial layout: commanding white + gold headline top-left, prestigious gold-outlined salary centerpiece, crisp "
+                   "aligned schedule/location lines, sharp architectural portrait on the right, clean gold-trimmed contact bar bottom-right."),
+        "photo": ("Authoritative editorial portrait of a composed, trustworthy Uzbek security or legal specialist in crisp uniform or tailored suit "
+                  "inside a grand modern marble-and-glass lobby, dramatic studio rim light."),
     },
     {
         "id": "mono_red_accent",
         "fit": (),
-        "style": ("Strict monochrome: pure black and off-white with ONE vivid red (#FF2D2D) accent; large high-contrast grotesque typography; "
-                  "thin rules and grid lines; a stark modern fashion-editorial mood; no gradients except a soft shadow."),
-        "layout": ("A bold half-and-half split: the left half off-white with the huge black headline (second line in red) and the details in a clean "
-                   "grid with thin rules; the right half a grayscale photo of the person with a red circle accent behind; the contact as a black bar "
-                   "with white text and a red icon."),
-        "photo": "A striking black-and-white portrait of a confident person, grainy editorial look, with a small red detail.",
+        "style": ("Bold high-fashion monochrome campaign: crisp obsidian black and gallery off-white punctuated by ONE razor-sharp CRIMSON RED "
+                  "(#FF2222) focal accent; monumental Swiss grotesque typography; Leica monochrome drama."),
+        "layout": ("Striking half-and-half editorial spread: off-white left canvas with massive black + crimson headline and crisp typographic "
+                   "salary/details; dramatic fine-grain black-and-white portrait on the right with a bold crimson light accent; sleek black contact "
+                   "bar bottom-right."),
+        "photo": ("Editorial Leica black-and-white portrait of a confident Uzbek professional with crisp natural lighting, subtle film grain, "
+                  "striking contrast and authentic presence."),
     },
     {
         "id": "lime_sport_dark",
         "fit": ("sport", "murabbiy", "fitnes", "trener", "тренер", "фитнес", "zal", "basseyn", "uchuvchi"),
-        "style": ("Charcoal-black with electric LIME (#C6FF00) stripes and angular shapes; athletic, high-energy; white text; wide extended "
-                  "italic headline; motion lines and subtle halftone texture."),
-        "layout": ("Angular lime stripes cut across the left side; the headline in white with a lime second line; the salary card as a lime-outlined "
-                   "angular box; the photo of the athlete on the right cut by a diagonal edge; the contact on a lime angular tab at the bottom-right."),
-        "photo": "A fit energetic person in sportswear mid-motion in a gym or stadium, dramatic rim light.",
+        "style": ("Nike/Adidas stadium campaign: deep carbon graphite slashed with electric VOLT LIME (#C6FF00) stadium spotlights, dramatic "
+                  "atmospheric mist and bold extended italic sports typography."),
+        "layout": ("Monumental white + volt-lime italic headline top-left, electric lime salary centerpiece, sleek crisp schedule/location strip, "
+                   "kinetic sports portrait bursting across the right with dramatic backlight, sharp contact strip bottom-right."),
+        "photo": ("Dynamic commercial athletic portrait of an energetic Uzbek trainer or coach in a moody modern gym or arena with dramatic volt "
+                  "rim light and crisp lens sharpness."),
     },
     {
         "id": "sand_craft",
         "fit": ("duradgor", "mebel", "stolyar", "bichuvchi", "tikuvchi", "usta", "plotnik", "мебель", "столяр", "швея", "pazanda", "non"),
-        "style": ("Warm sand-beige (#E9D8BD) with terracotta (#C2562E) and dark brown (#3B2A20); handcrafted, honest, cosy; brown headline with a "
-                  "terracotta second line; a sturdy slab-like sans; paper texture, stitched or wood-grain details."),
-        "layout": ("A textured beige background; headline top-left; the photo on the right as a slightly rotated print with a tape piece; info as "
-                   "kraft-paper tags with brown line icons; the contact on a terracotta rounded label at the bottom-right."),
-        "photo": "A proud craftsman or seamstress at work in a warm workshop, golden light, hands in focus.",
+        "style": ("Warm artisan editorial campaign: rich sunlit terracotta (#C45128), warm desert sand (#EFE2CB) and deep espresso (#2C1C14) "
+                  "typography; golden workshop dust motes, authentic handcrafted warmth."),
+        "layout": ("Warm sunlit craft photography fading into textured sand-cream on the left: bold espresso + terracotta headline, rich terracotta "
+                   "salary highlight, minimal aligned schedule/location lines, espresso contact pill bottom-right."),
+        "photo": ("Cinematic warm-light portrait of a proud Uzbek artisan, carpenter, baker or tailor mid-craft in a sunlit workshop with rich wood, "
+                  "fabric or dough textures and golden rim light."),
     },
     {
         "id": "mint_pharma",
         "fit": ("farmatsevt", "dorixona", "provizor", "laborant", "фармацевт", "аптек", "hamshira", "tibbiy"),
-        "style": ("Fresh MINT (#BFF2DF) and white with a calm medical green (#1FA37A) accent and deep slate text; clean, caring, hygienic; soft "
-                  "rounded shapes, tiny cross and leaf motifs; light cards with soft shadows."),
-        "layout": ("The left 55% a white panel with soft rounded corners over a mint background; the headline in slate with a green second line; "
-                   "info cards as white pills with green icon circles; the photo on the right in a big rounded square; the contact in a green bar "
-                   "under the photo."),
-        "photo": "A kind smiling healthcare or pharmacy worker in a neat uniform in a bright clean interior.",
+        "style": ("Ultra-clean modern wellness campaign: crystalline glacier MINT (#C8F6E5), luminous pure white and vibrant emerald-jade (#0E9F6E) "
+                  "accents with deep slate (#0F292E) typography — fresh, crisp, trustworthy."),
+        "layout": ("Airy bright editorial layout: crisp slate + emerald headline top-left, luminous emerald salary badge, uncluttered schedule & "
+                   "location details, sunlit clean portrait on the right, sleek jade contact bar bottom-right."),
+        "photo": ("Fresh daylight editorial portrait of a warm, attentive Uzbek pharmacist or medical specialist in a sleek sunlit modern pharmacy "
+                  "or lab, crisp shallow depth of field."),
     },
     {
         "id": "crimson_guard",
         "fit": ("qorovul", "navbatchi", "guard", "ombor", "omborchi", "sklad", "склад", "kassa nazorat"),
-        "style": ("Dark graphite with deep CRIMSON (#B00020) and silver details; firm, disciplined; white text; a compact bold condensed headline; "
-                  "brushed-metal textures and thin red lines."),
-        "layout": ("A strong vertical red bar on the left edge; headline top-left in white with a crimson second line; info in silver-outlined dark "
-                   "cards; the photo on the right in a metal-framed panel; the contact card with a red icon at the bottom-right."),
-        "photo": "A calm reliable worker in a uniform in a warehouse or entrance hall, cool light with a red accent.",
+        "style": ("Strong disciplined cinematic campaign: dark titanium-graphite with dramatic deep CRIMSON (#C8102E) lighting and crisp brushed "
+                  "silver typography — sharp, serious, unmistakable presence."),
+        "layout": ("Bold crimson accent line on the left margin; towering white + crimson headline, high-contrast salary centerpiece, clean minimal "
+                   "schedule/location rows, moody sunlit warehouse/lobby portrait on the right, sleek contact bar bottom-right."),
+        "photo": ("Crisp cinematic portrait of a dependable Uzbek warehouse or security specialist in neat uniform inside a vast modern logistics "
+                  "center, cool architectural light with crimson rim glow."),
     },
     {
         "id": "swiss_yellow_blue",
         "fit": ("sotuvchi", "kassir", "savdo zali", "supermarket", "market", "магазин", "продавец", "merchandayzer", "tovar"),
-        "style": ("Flat Scandinavian-retail look: bold YELLOW (#FFDA00) and ROYAL BLUE (#0057B8) blocks with white; large friendly rounded sans; "
-                  "geometric flat shapes, no gradients, clear iconography."),
-        "layout": ("A blue left panel with the white headline (second line in yellow) and details in yellow-outlined blue cards; a yellow right "
-                   "panel with the cut-out person standing; the contact on a white pill with a blue icon at the bottom of the yellow panel."),
-        "photo": "A cheerful retail employee in a branded-looking uniform, cut out cleanly, welcoming open posture.",
+        "style": ("Bold contemporary retail-brand campaign (IKEA/modern-supermarket energy): vibrant COBALT BLUE (#0052CC) and radiant SUNSHINE "
+                  "YELLOW (#FFD400) with ultra-clean white geometric typography — joyful, vivid, ultra-readable."),
+        "layout": ("Rich cobalt-blue left stage carrying huge white + yellow headline, bright yellow salary centerpiece, crisp schedule/location "
+                   "lines; vibrant sunlit retail portrait on the right; crisp white-and-blue contact pill bottom-right."),
+        "photo": ("Bright candid editorial shot of a welcoming smiling Uzbek retail specialist in a crisp colorful modern store aisle filled with "
+                  "warm natural light and vibrant bokeh."),
     },
     {
         "id": "holo_fresh",
         "fit": ("smm", "tiktok", "blogger", "kontent", "kreator", "контент", "stajyor", "praktikant", "talaba"),
-        "style": ("Trendy pastel holographic gradient (lilac #C9B6FF, peach #FFC9B0, mint #B6F2E0) with white glass shapes and sparkles; youthful "
-                  "social-media aesthetic; dark violet (#2A1B5C) headline; rounded bubbly sans; sticker-like elements."),
-        "layout": ("A soft holographic backdrop; the headline top-left in dark violet with a coloured gradient second line; the photo of the person "
-                   "cut out on the right with a white sticker outline over a big blob shape; info as frosted white bubble cards with sparkle icons; "
-                   "the contact as a white pill at the bottom-right."),
-        "photo": "A young smiling person with a phone, trendy casual outfit, playful pose, cut-out sticker style.",
+        "style": ("Gen-Z creative studio campaign: iridescent pastel prism gradient (lavender #C4B5FD, apricot #FDBA74, aqua #6EE7B7) with crisp "
+                  "deep-indigo (#1E1348) display typography and subtle glass refraction — fresh, glossy, magnetic."),
+        "layout": ("Luminous holographic studio atmosphere: colossal indigo + vibrant gradient headline top-left, glossy translucent salary hero "
+                   "pill, minimal clean schedule/location lines, expressive editorial portrait on the right, crisp dark-indigo contact pill "
+                   "bottom-right."),
+        "photo": ("Vibrant editorial portrait of a charismatic young Uzbek creator holding a camera or smartphone in a stylish sunlit creative "
+                  "studio with soft colorful reflections."),
     },
     {
         "id": "blueprint_engineer",
         "fit": ("muhandis", "texnolog", "injener", "инженер", "texnik", "konstruktor", "electronik", "dasturchi", "mexanik", "tokar"),
-        "style": ("Deep blueprint blue (#0B3A6E) with a fine white drawing grid and technical line-art (gears, wrenches, circuits) in white and "
-                  "cyan; precise, technical; white monospace-like labels for small text and a bold condensed headline with a cyan second line."),
-        "layout": ("Technical-drawing frame lines around the poster; headline top-left; info as boxes with dimension-line style arrows; the photo "
-                   "of the engineer on the right in a thin white frame overlapping line-art; the contact in a bordered label box bottom-right."),
-        "photo": "A focused smiling engineer or technician in a modern workshop holding a tablet or tool, cool light.",
+        "style": ("High-precision engineering campaign: rich architectural COBALT BLUE (#082F5E) with crisp glowing CYAN (#38BDF8) technical light "
+                  "lines, subtle CAD depth, razor-sharp bold condensed display typography."),
+        "layout": ("Precision-aligned architectural grid: commanding white + cyan headline top-left, sharp glowing salary highlight, clean minimal "
+                   "schedule/location specs, atmospheric engineering portrait on the right, crisp bordered contact bar bottom-right."),
+        "photo": ("Sharp editorial portrait of a focused confident Uzbek engineer or technologist in a high-tech facility holding a tablet or "
+                  "precision instrument, dramatic cool-blue rim light."),
     },
     {
         "id": "neon_night",
         "fit": ("kechki", "tungi", "ночн", "kurer kechki", "barmen", "bar", "klub", "dj", "ofitsiant kechki"),
-        "style": ("Night-city cyberpunk: black with neon MAGENTA (#FF2BD6) and CYAN (#18E2FF) glows, wet-street reflections and bokeh lights; "
-                  "white text with subtle neon outlines; bold futuristic sans headline."),
-        "layout": ("The photo of the person fills the right and centre with neon rim lights; the text on the left over a dark gradient; the headline "
-                   "with a magenta-cyan gradient on the second line; info as dark glass cards with neon outlines; the contact in a glowing neon "
-                   "outlined pill at the bottom-right."),
-        "photo": "A confident person at night in a neon-lit city or bar setting, cinematic colour contrast, shallow depth of field.",
+        "style": ("Blade-Runner / nocturnal city-lights campaign: deep glossy night-black with saturated NEON MAGENTA (#FF2BD6) and ELECTRIC CYAN "
+                  "(#18E2FF) volumetric reflections, wet-bokeh city lights, bold futuristic display typography."),
+        "layout": ("Cinematic night-scene full bleed with deep dark vignette on the left: huge white + neon-cyan headline, luminous salary "
+                   "centerpiece, clean frameless schedule/location lines, neon-lit subject on the right, glowing contact pill bottom-right."),
+        "photo": ("Atmospheric cinema portrait of a stylish Uzbek evening/nightlife specialist in a glowing modern city venue at night, vivid "
+                  "magenta and cyan rim lights, rich shallow bokeh."),
     },
     {
         "id": "golden_hour_photo",
         "fit": (),
-        "style": ("A full-bleed warm golden-hour photograph as the entire background with a soft dark vignette on the left for legibility; big "
-                  "white headline with a golden second line; clean sans; minimal frosted cards."),
-        "layout": ("The photo covers the whole poster; a dark-to-transparent gradient from the left carries the text: headline, pill, two frosted "
-                   "info cards, location; the contact card frosted at the bottom-right; nothing boxed on the right so the person stays visible."),
-        "photo": "A cinematic photo of the person at the workplace in warm low sun, rim-lit hair, lens flare, shallow depth of field.",
+        "style": ("Pure cinema-poster elegance: full-bleed warm golden-hour editorial photograph with a seamless cinematic dark-amber gradient on "
+                  "the left, monumental white + warm-gold display typography, ultra-refined minimalism."),
+        "layout": ("Full-bleed uninterrupted photography across the entire poster; left gradient carries huge two-line headline, glowing golden "
+                   "salary centerpiece, airy schedule/location line; crisp frosted contact pill bottom-right; zero clunky boxes."),
+        "photo": ("Breathtaking golden-hour portrait of an authentic smiling Uzbek specialist at their real craft bathed in warm sunset flare, "
+                  "rim-lit hair, cinematic 85mm anamorphic bokeh."),
     },
     {
         "id": "diagonal_duo",
         "fit": (),
-        "style": ("A confident two-tone design: white and one strong brand colour split by a big diagonal (choose a vivid tomato red or a deep "
-                  "cobalt blue); black and white typography with the colour as accent; geometric sans; crisp shadows."),
-        "layout": ("The diagonal cuts the poster from the top-centre to the bottom-right: the white side carries the headline (second line in the "
-                   "colour), the pill and the info rows; the coloured side carries the cut-out person overlapping the diagonal; the contact on a "
-                   "black rounded bar at the bottom of the white side, right of the reserved corner."),
-        "photo": "A smiling person cut out with a clean white outline, hands relaxed, standing at an angle toward the camera.",
+        "style": ("High-impact modern campaign split: razor-sharp diagonal contrast between crisp gallery white and ONE saturated flagship color "
+                  "(electric cobalt or vivid vermilion); giant architectural typography with dramatic depth."),
+        "layout": ("Bold diagonal composition: crisp left field holds colossal two-tone headline, vivid salary centerpiece and streamlined "
+                   "schedule/location line; saturated color field on the right showcases an editorial portrait overlapping the diagonal; sleek "
+                   "dark contact bar anchored bottom-right."),
+        "photo": ("Fresh editorial studio portrait of a vibrant smiling Uzbek professional in authentic smart attire, dynamic natural posture, "
+                  "crisp studio lighting and rich saturated color."),
     },
     {
         "id": "paper_collage",
         "fit": ("stajyor", "praktikant", "boshlovchi", "yoshlar", "talaba", "promouter", "targ'ibotchi", "animator", "stajer"),
-        "style": ("Playful paper-cut collage: bright colours (tomato, sunshine yellow, teal, pink) on a cream background with torn paper edges, "
-                  "doodled arrows and stars, halftone dots and stickers; chunky friendly display type."),
-        "layout": ("The headline on a torn yellow paper strip top-left, the second line on a teal strip; the photo cut out of paper on the right with a "
-                   "white border and a shadow; info as sticky-note cards with doodled icons; the contact on a pink torn label at the bottom-right."),
-        "photo": "A joyful young person in a casual outfit, laughing, cut out like a paper sticker with a white border.",
+        "style": ("Contemporary zine / art-director mixed-media poster: rich saturated primary pops (coral red, sunshine yellow, deep cobalt, mint) "
+                  "on warm cream with tasteful editorial photography, crisp torn-paper accents and chunky bold display type."),
+        "layout": ("Art-directed collage spread: massive bold display headline top-left on vibrant accent strips, punchy high-contrast salary "
+                   "callout, minimal tidy schedule/location note, candid joyful portrait framed editorially on the right, vibrant contact strip "
+                   "bottom-right."),
+        "photo": ("Joyful candid editorial portrait of an expressive young Uzbek talent laughing naturally in bright sunlit colors, stylish modern "
+                  "mixed-media campaign quality."),
     },
 ]
 _DESIGN_BY_ID = {d["id"]: d for d in DESIGNS}
@@ -715,47 +736,49 @@ def build_poster_prompt(data: VacancyData, *, scene: str | None = None, design: 
         texts.append(f'Info card with a clock icon in a circle — label "Ish vaqti:" and below it, bold: "{schedule}"')
     if place:
         texts.append(f'Location row with a map-pin icon: "{place}"')
-    perks = [p for p in (data.short_perks or [cut_words(b, 22) for b in data.benefits]) if p and len(p) >= 4][:4]
+    perks = [p for p in (data.short_perks or [cut_words(b, 22) for b in data.benefits]) if p and len(p) >= 4][:3]
     if perks:
-        texts.append("Perks row — " + str(len(perks)) + " small line icons, each with a 2–3 word caption under it, exactly: "
+        texts.append("Minimalist perks line — " + str(len(perks)) + " crisp sleek micro-tags separated by subtle dots or tiny line-icons, exactly: "
                      + ", ".join(f'"{p}"' for p in perks))
     badge = age_badge(data)
     if badge:
         texts.append(f'Round accent-coloured badge: "{badge}"')
     contacts = []
     if phone:
-        contacts.append(f'a phone icon followed by the text "{phone}"')
+        contacts.append(f'a sleek phone icon followed by the text "{phone}"')
     if handle:
-        contacts.append(f'a Telegram paper-plane icon followed by the text "{handle}"')
+        contacts.append(f'a sleek Telegram icon followed by the text "{handle}"')
     if contacts:
-        texts.append("Contact card styled to match the design: " + " ; ".join(contacts))
+        texts.append("Contact strip styled seamlessly into the design: " + " ; ".join(contacts))
     numbered = "\n".join(f"{i}. {t}" for i, t in enumerate(texts, 1))
     subject = (scene or "").strip().rstrip(".")
     return "\n".join([
-        "Design a premium, scroll-stopping JOB VACANCY POSTER for a Telegram jobs channel in Uzbekistan. Landscape 3:2, ultra-sharp, "
-        "professional advertising-agency quality — the level of top recruitment ads, not a plain stock template.",
+        "Design a breathtaking, ultra-saturated, ad-agency-grade JOB VACANCY POSTER for a premier Telegram jobs channel in Uzbekistan. "
+        "Landscape 3:2, razor-sharp 2K editorial billboard quality (Apple / Nike / Vogue / top creative agency standard — NEVER a cheap Canva "
+        "template or clunky generic flyer).",
         "",
         f"STYLE: {design['style']}",
         "",
-        f"COMPOSITION: {design['layout']} Clear hierarchy: headline → salary → details → contact. Consistent generous margins, perfect "
-        "alignment, crisp vector-clean thin line icons inside circles, soft glow and depth. Dense but tidy, every element intentional.",
+        f"COMPOSITION & ART DIRECTION: {design['layout']} Bold sculptural hierarchy: HUGE headline → dramatic glowing salary focal point → "
+        "streamlined details → sleek contact anchor. Integrate typography organically with lighting, atmospheric gradients and foreground depth "
+        "(avoid clunky boxy borders, heavy clip-art cards, plastic stock-photo cutouts or overcrowded micro-widgets). Generous margins, razor "
+        "alignment, rich color depth and cinema contrast.",
         "",
-        "PHOTO (photorealistic): " + (f"scene — {subject}; " if subject else "") + f"job — {poster_title(data)}. {design['photo']} "
-        "People of Central Asian (Uzbek) appearance, realistic faces and hands, wearing work clothes typical for this job; shot on an 85mm "
-        "lens; the real working environment of this profession is visible.",
+        "PHOTO (photorealistic editorial cinema photography): " + (f"scene — {subject}; " if subject else "") + f"profession — {poster_title(data)}. "
+        f"{design['photo']} Authentic Uzbek / Central Asian people with real natural skin texture, genuine warm expression and hands, dressed "
+        "appropriately for the real job; captured on 85mm prime lens with rich natural filmic lighting and shallow depth of field.",
         "",
-        "TEXT — write every string EXACTLY as given between the quotes, in Uzbek Latin, letter for letter, keeping the same apostrophes, digits "
-        "and spacing. Add no other words, no placeholder or gibberish text:",
+        "TEXT — render every string EXACTLY as given inside quotes, in Uzbek Latin, character for character (exact apostrophes, digits, spacing). "
+        "Add ZERO extra words, slogans, watermarks or gibberish:",
         numbered,
         "",
-        "RESERVED ZONE: the bottom-left corner (left third of the width, bottom 18% of the height) must look like the ordinary background — "
-        "the same gradient, texture or photo simply continues through it. NO panel, plate, box, card, outline, bar, rounded shape or contrasting "
-        "rectangle there, and no text or icons; bottom strips or bars start to the right of it. A logo will be pasted into that spot later — "
-        "do not draw any logo, placeholder or channel name yourself.",
-        "ONLY THE LISTED ELEMENTS: draw only what is listed under TEXT. If the layout above mentions an element that is not listed (a badge, "
-        "perks, a company name, a second card), leave it out completely. Never draw seals, stamps or stickers carrying words, never repeat a "
-        "word of the headline, and never write labels such as \"badge\", \"logo\" or \"approved\".",
-        "QUALITY: flawless spelling, sharp edges, no distorted letters, no watermark, no extra logos.",
+        "RESERVED ZONE: the bottom-left corner (left third of the width, bottom 18% of the height) must remain clean unobstructed background — "
+        "the same gradient, texture or photo flows naturally through it. NO panel, box, card, strip, outline, text or icon there; bottom strips "
+        "start strictly to the right of it. A channel logo will be overlaid there later — do not draw any logo, placeholder or channel name.",
+        "ONLY THE LISTED ELEMENTS: draw strictly what is listed under TEXT. If the layout mentions any element absent from TEXT (a badge, perks, "
+        "company name, second card), omit it completely. Never draw seals, stamps or stickers carrying words, never repeat a word of the headline, "
+        "and never write meta labels such as \"badge\", \"logo\" or \"approved\".",
+        "QUALITY: flawless Uzbek Latin spelling, ultra-crisp vector-sharp typography, rich saturated color grading, zero distorted letters or artifacts.",
     ])
 
 

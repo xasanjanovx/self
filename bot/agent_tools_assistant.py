@@ -189,11 +189,17 @@ async def _complete_tasks(ctx: ToolContext, a: dict[str, Any]) -> dict[str, Any]
 
 @tool("delete_tasks", "Удалить задачи по id.", {"ids": IDS}, ("ids",))
 async def _delete_tasks(ctx: ToolContext, a: dict[str, Any]) -> dict[str, Any]:
+    from . import carry
+    from . import plan as plan_mod
+
     ids = {str(x) for x in (a.get("ids") or []) if _str(x)}
     rows = [r for r in await db.list_tasks(ctx.uid, include_done=True) if str(r.get("id")) in ids]
     if not rows:
         return {"error": "no matching tasks"}
     await db.delete_tasks(ctx.uid, [r["id"] for r in rows])
+    for r in rows:
+        carry.reset(ctx.uid, r["id"])
+        plan_mod.drop_ref(ctx.uid, "task", str(r["id"]))
     cache.invalidate(ctx.uid, "tasks")
     undo.push(ctx.uid, {"type": "restore_tasks", "rows": rows})
     ctx.mutated = True
@@ -645,11 +651,29 @@ async def snapshot_lines(ctx_profile: Any) -> list[str]:
     if notes:
         parts.append("Заметки (id · текст): " + "; ".join(f"[{r.get('id')}] {str(r.get('text') or '')[:80]}" for r in notes[:20]))
     if tasks:
+        from . import carry
+
         def _t(r: dict[str, Any]) -> str:
             due = str(r.get("due_date") or "")[:10]
             when = (f" до {due}" if due else "") + (f" {r.get('due_time')}" if r.get("due_time") else "")
-            return f"[{r.get('id')}] {str(r.get('text') or '')[:60]}{when}"
+            n = carry.count(uid, r.get("id"))
+            rep = f" (перенос {n}×)" if n else ""
+            return f"[{r.get('id')}] {str(r.get('text') or '')[:60]}{when}{rep}"
         parts.append(f"Открытые задачи ({len(tasks)}): " + "; ".join(_t(r) for r in tasks[:15]))
+    try:
+        from . import daily_tasks
+
+        daily_items = daily_tasks.all_items(uid)
+        if daily_items:
+            parts.append(
+                f"Ежедневные дела/напоминания ({len(daily_items)}): "
+                + "; ".join(
+                    f"[{x.get('id')}] {x.get('time') or 'без времени'} {str(x.get('title') or '')[:50]}"
+                    for x in daily_items[:15]
+                )
+            )
+    except Exception:
+        pass
     if goals:
         try:
             statuses, _ = await goals_mod.statuses_for(ctx_profile, goals=goals[:8])

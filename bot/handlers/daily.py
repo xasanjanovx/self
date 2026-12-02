@@ -32,13 +32,16 @@ async def cb_daily(callback: CallbackQuery) -> None:
         return
     await answer_now(callback, note)
     try:
-        # кнопку «Продолжить урок» (ссылка) оставляем, отметки убираем
+        # кнопку «Продолжить урок» (ссылка) оставляем; если ссылок нет — удаляем сообщение, чтобы чат оставался чистым
         rows = [row for row in (callback.message.reply_markup.inline_keyboard if callback.message and callback.message.reply_markup else [])
                 if all(b.url for b in row)]
+        if not rows:
+            await callback.message.delete()
+            return
         from aiogram.types import InlineKeyboardMarkup
 
         from ..profile import h
 
-        await callback.message.edit_text(f"🔁 <b>{h(item['title'])}</b>\n{note}", reply_markup=InlineKeyboardMarkup(inline_keyboard=rows) if rows else None)
+        await callback.message.edit_text(f"🔁 <b>{h(item['title'])}</b>\n{note}", reply_markup=InlineKeyboardMarkup(inline_keyboard=rows))
     except Exception:
         pass

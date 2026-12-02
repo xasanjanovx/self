@@ -281,18 +281,40 @@ class VacancyData:
 
 
 # ---------------------------------------------------------------- json utils
+def _repair_json(raw: str) -> str:
+    """Мягкая починка частых огрехов JSON от LLM: висячие запятые, кривые \\u-экранирования, управляющие символы."""
+    s = raw.strip()
+    # Заменяем сырые переносы/табы внутри кавычек и управляющие символы
+    s = re.sub(r"[\x00-\x08\x0b\x0c\x0e-\x1f]", " ", s)
+    # Некорректные \uXXXX (не 4 hex-цифры) → экранированный слеш
+    s = re.sub(r"\\u(?![0-9a-fA-F]{4})", r"\\\\u", s)
+    # Висячие запятые перед } или ]
+    s = re.sub(r",(\s*[}\]])", r"\1", s)
+    return s
+
+
+def _loads_relaxed(chunk: str) -> Any:
+    try:
+        return json.loads(chunk)
+    except json.JSONDecodeError:
+        return json.loads(_repair_json(chunk))
+
+
 def extract_json(text: str) -> Any:
     cleaned = text.strip()
     if cleaned.startswith("```"):
         cleaned = re.sub(r"^```(?:json)?\s*", "", cleaned)
         cleaned = re.sub(r"\s*```$", "", cleaned)
     if cleaned.startswith("{") or cleaned.startswith("["):
-        return json.loads(cleaned)
+        try:
+            return _loads_relaxed(cleaned)
+        except json.JSONDecodeError:
+            pass
     for opener, closer in (("{", "}"), ("[", "]")):
         first = cleaned.find(opener)
         last = cleaned.rfind(closer)
         if first != -1 and last > first:
-            return json.loads(cleaned[first : last + 1])
+            return _loads_relaxed(cleaned[first : last + 1])
     raise ValueError("JSON not found in model response")
 
 
@@ -350,6 +372,53 @@ def thinking_config(model: str, budget: int | None) -> dict[str, Any] | None:
     return None
 
 
+def _output_cap(model: str, max_tokens: int, tc: dict[str, Any] | None) -> int:
+    """Запас maxOutputTokens для моделей с размышлением: thinking-токены списываются из того же лимита,
+    поэтому без запаса gemini-3.8-flash обрезает JSON или ответ на полуслове (MAX_TOKENS)."""
+    if not tc:
+        return max_tokens
+    lvl = str(tc.get("thinkingLevel") or "").lower()
+    if lvl == "low":
+        return min(16384, max(max_tokens, 2048) + 2048)
+    if lvl == "medium":
+        return min(16384, max(max_tokens, 3072) + 4096)
+    if lvl == "high":
+        return min(16384, max(max_tokens, 4096) + 6144)
+    tb = int(tc.get("thinkingBudget") or 0)
+    if tb > 0:
+        return min(16384, max_tokens + tb)
+    return max_tokens
+
+
+_VERTEX_FALLBACKS: dict[str, tuple[str, ...]] = {
+    "gemini-3.8-flash": ("gemini-2.5-flash", "gemini-3.5-flash-lite"),
+    "gemini-3.1-pro-preview": ("gemini-3.8-flash", "gemini-2.5-flash"),
+    "gemini-2.5-pro": ("gemini-3.8-flash", "gemini-2.5-flash"),
+    "gemini-3.5-flash-lite": ("gemini-2.5-flash",),
+}
+
+
+def _has_thought_signatures(payload: dict[str, Any]) -> bool:
+    for msg in payload.get("contents") or []:
+        for part in (msg.get("parts") or []) if isinstance(msg, dict) else []:
+            if isinstance(part, dict) and (part.get("thoughtSignature") or part.get("thought_signature")):
+                return True
+    return False
+
+
+def _adapt_for_fallback(model: str, payload: dict[str, Any]) -> dict[str, Any]:
+    """При переключении на запасную модель (например 3.8 -> 2.5) подстраиваем thinkingConfig, чтобы не поймать 400."""
+    gc = dict(payload.get("generationConfig") or {})
+    tc = gc.get("thinkingConfig")
+    if isinstance(tc, dict):
+        if "2.5" in model and "thinkingLevel" in tc:
+            lvl = str(tc.get("thinkingLevel") or "").lower()
+            gc["thinkingConfig"] = {"thinkingBudget": 0 if lvl == "minimal" else 512 if lvl == "low" else 1024}
+        elif "gemini-3" not in model and "2.5" not in model:
+            gc.pop("thinkingConfig", None)
+    return _adapt(model, {**payload, "generationConfig": gc})
+
+
 class AIService:
     def __init__(self, settings: Settings) -> None:
         self.api_key = settings.gemini_api_key
@@ -358,6 +427,7 @@ class AIService:
         self.transcribe_model = settings.gemini_transcribe_model
         self.agent_model = settings.agent_model
         self.tts_model: str | None = None  # выбирается в ensure_models, если доступна
+        self._last_vertex_status: int | None = None
         self.base_url = "https://generativelanguage.googleapis.com/v1beta/models"
         self._client = httpx.AsyncClient(
             timeout=httpx.Timeout(90.0, connect=15.0),
@@ -475,8 +545,19 @@ class AIService:
         if _vertex_only.get() or not gcloud.studio_allowed():
             if not gcloud.vertex_key():
                 raise RuntimeError("нет VERTEX_API_KEY — этот запрос только через Vertex AI")
-            # AI Studio закрыт — откатиться некуда, поэтому временные сбои (429/5xx/сеть) повторяем, а не сдаёмся с первого
+            # AI Studio закрыт — откатиться некуда, поэтому временные сбои (429/5xx/сеть) повторяем, а если модель перегружена —
+            # пробуем запасную модель Vertex (только когда в истории нет thoughtSignature и ошибка не 401/403 по ключу).
             data = await self._post_vertex(model, payload, attempts=_MAX_ATTEMPTS)
+            auth_denied = self._last_vertex_status in {401, 403}
+            if data is None and not auth_denied and not _has_thought_signatures(payload):
+                for alt in _VERTEX_FALLBACKS.get(model, ()):
+                    if alt == model:
+                        continue
+                    alt_payload = _adapt_for_fallback(alt, payload)
+                    logger.warning("Vertex fallback %s -> %s", model, alt)
+                    data = await self._post_vertex(alt, alt_payload, attempts=2)
+                    if data is not None or self._last_vertex_status in {401, 403}:
+                        break
             if data is None:
                 raise RuntimeError(f"Vertex AI не ответил ({gcloud.status().get('error') or 'нет ответа'}) — этот запрос в AI Studio не отправляем")
             return data
@@ -518,6 +599,7 @@ class AIService:
         (если он не закрыт — тогда вызывающий бросает ошибку). attempts > 1 — повторы на временных сбоях."""
         if (reason := gcloud.guard_block_reason()):
             raise gcloud.CloudBudgetGuardError(reason)
+        self._last_vertex_status = None
         for attempt in range(1, attempts + 1):
             try:
                 response = await self._client.post(gcloud.url(model, "generateContent"), json=payload, headers=gcloud.headers())
@@ -525,11 +607,13 @@ class AIService:
                 status, body = None, type(exc).__name__
             else:
                 if response.status_code == 200:
+                    self._last_vertex_status = 200
                     data = response.json()
                     gcloud.ok()
                     billing.record(model, data.get("usageMetadata"), kind=_usage_kind(model, payload), provider="vertex")
                     return data
                 status, body = response.status_code, response.text
+            self._last_vertex_status = status
             if (status is None or status in _RETRY_STATUSES) and attempt < attempts:
                 delay = _backoff(attempt)
                 logger.warning("Vertex transient error %d/%d (%s): %s — retry in %.1fs", attempt, attempts, model, status or body, delay)
@@ -558,15 +642,16 @@ class AIService:
         max_tokens: int = 2048,
     ) -> str:
         model = model or self.text_model
-        gen_config: dict[str, Any] = {"temperature": temperature, "maxOutputTokens": max_tokens}
+        tc = thinking_config(model, thinking_budget)
+        gen_config: dict[str, Any] = {"temperature": temperature, "maxOutputTokens": _output_cap(model, max_tokens, tc)}
         if json_mode:
             gen_config["responseMimeType"] = "application/json"
-        if (tc := thinking_config(model, thinking_budget)) is not None:
+        if tc is not None:
             gen_config["thinkingConfig"] = tc
         payload = {"contents": [{"role": "user", "parts": parts}], "generationConfig": gen_config}
         candidate = self._first_candidate(await self._post(model, payload))
         content_parts = (candidate.get("content") or {}).get("parts") or []
-        text = "\n".join(p.get("text", "") for p in content_parts if isinstance(p, dict) and p.get("text")).strip()
+        text = "\n".join(p.get("text", "") for p in content_parts if isinstance(p, dict) and p.get("text") and not p.get("thought")).strip()
         if not text:
             raise ValueError(f"Gemini returned empty text (finish={candidate.get('finishReason')})")
         if candidate.get("finishReason") == "MAX_TOKENS":
@@ -589,8 +674,9 @@ class AIService:
         `contents` — полная история (user/model/functionResponse) в формате Gemini; части ответа
         модели возвращаются как есть (включая thoughtSignature), чтобы их можно было положить в историю."""
         model = model or _smart_turn.get() or self.agent_model
-        gen_config: dict[str, Any] = {"temperature": temperature, "maxOutputTokens": max_tokens}
-        if (tc := thinking_config(model, thinking_budget)) is not None:
+        tc = thinking_config(model, thinking_budget)
+        gen_config: dict[str, Any] = {"temperature": temperature, "maxOutputTokens": _output_cap(model, max_tokens, tc)}
+        if tc is not None:
             gen_config["thinkingConfig"] = tc
         payload: dict[str, Any] = {
             "systemInstruction": {"parts": [{"text": system}]},
@@ -1144,11 +1230,18 @@ class AIService:
             "- reason: 3–8 слов по-русски: главное, что решило оценку.\n\n"
             f"ТЕКСТ:\n{raw_text[:3500]}"
         )
-        text = await self.generate([{"text": prompt}], temperature=0.1, json_mode=True, thinking_budget=0, max_tokens=500)
-        data = extract_json(text)
-        if not isinstance(data, dict):
-            raise ValueError("Vacancy assessment is not a JSON object")
-        return data
+        last_exc: Exception | None = None
+        for attempt, temp in enumerate((0.1, 0.0), 1):
+            try:
+                text = await self.generate([{"text": prompt}], temperature=temp, json_mode=True, thinking_budget=0, max_tokens=600)
+                data = extract_json(text)
+                if isinstance(data, dict):
+                    return data
+                raise ValueError("Vacancy assessment is not a JSON object")
+            except (ValueError, json.JSONDecodeError) as exc:
+                last_exc = exc
+                logger.warning("assess_vacancy JSON attempt %d failed: %s", attempt, exc)
+        raise last_exc or ValueError("Vacancy assessment is not a JSON object")
 
     async def rewrite_vacancy(self, raw_text: str, *, default_region_tag: str = "#TOSHKENT") -> VacancyData:
         prompt = (
@@ -1194,16 +1287,27 @@ class AIService:
             '"short_place":null,"short_perks":[]}\n\n'
             f"ТЕКСТ ВАКАНСИИ:\n{raw_text}"
         )
-        text = await self.generate(
-            [{"text": prompt}],
-            temperature=0.3,
-            json_mode=True,
-            thinking_budget=1024,
-            max_tokens=4096,
-        )
-        data = extract_json(text)
+        last_exc: Exception | None = None
+        data: Any = None
+        for attempt, (temp, budget) in enumerate(((0.25, 512), (0.05, 0)), 1):
+            try:
+                text = await self.generate(
+                    [{"text": prompt}],
+                    model=smart_model(),
+                    temperature=temp,
+                    json_mode=True,
+                    thinking_budget=budget,
+                    max_tokens=4096,
+                )
+                data = extract_json(text)
+                if isinstance(data, dict):
+                    break
+                raise ValueError("Vacancy response is not a JSON object")
+            except (ValueError, json.JSONDecodeError) as exc:
+                last_exc = exc
+                logger.warning("rewrite_vacancy JSON attempt %d failed: %s", attempt, exc)
         if not isinstance(data, dict):
-            raise ValueError("Vacancy response is not a JSON object")
+            raise last_exc or ValueError("Vacancy response is not a JSON object")
 
         sections: list[VacancySection] = []
         for raw in data.get("extra_sections") or []:

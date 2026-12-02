@@ -45,43 +45,40 @@ async def build_dashboard(profile: Profile) -> str:
     b = snap.balances
     month = snap.month
 
-    header = f"{pe.HELLO} <b>{'Assalomu alaykum' if uz else 'Привет'}, {name}</b>\n{pe.CALENDAR} {ui.human_date(today, lang)}"
+    header = f"{pe.HELLO} <b>{'Assalomu alaykum' if uz else 'Привет'}, {name}</b>\n{pe.CALENDAR} <i>{ui.human_date(today, lang)}</i>"
 
-    # --- финансы: на телефоне узкий экран, поэтому одна строка = один факт
+    # --- финансы: компактный современный вид, не растягивающий экран
     fin_lines = [
         f"💼 <b>{fin.fmt_money(snap.wallet)} {cur}</b>",
-        f"💳 {'Karta' if uz else 'Карта'} {fin.fmt_money(b['card'])}",
-        f"💵 {'Naqd' if uz else 'Наличные'} {fin.fmt_money(b['cash'])}",
-        "",
+        f"💳 {fin.fmt_money(b['card'])}  ·  💵 {fin.fmt_money(b['cash'])}",
     ]
     today_parts = []
     if snap.today_expense:
         today_parts.append(f"{pe.EXPENSE} {fin.fmt_money(snap.today_expense)}")
     if snap.today_income:
         today_parts.append(f"{pe.INCOME} {fin.fmt_money(snap.today_income)}")
-    fin_lines.append(f"{'Bugun' if uz else 'Сегодня'}: " + (" · ".join(today_parts) if today_parts else ("hali yo'q" if uz else "пока ничего")))
+    fin_lines.append(f"{'Bugun' if uz else 'Сегодня'}: " + (" · ".join(today_parts) if today_parts else ("hali yo'q" if uz else "тихо")))
     if month:
         change = month.expense_change_pct()
         change_text = f" ({'▲' if change > 0 else '▼'}{abs(change):.0f}%)" if change is not None else ""
-        fin_lines.append(f"{'Oy' if uz else 'Месяц'}: {pe.EXPENSE} {fin.fmt_money(month.expense)}{change_text}")
-        if month.by_category:
-            fin_lines.append(f"{'Eng ko`p' if uz else 'Больше всего'}: {cats.label(month.by_category[0][0], lang)} {fin.fmt_money(month.by_category[0][1])}")
+        top_part = f" · {cats.label(month.by_category[0][0], lang)} {fin.fmt_money(month.by_category[0][1])}" if month.by_category else ""
+        fin_lines.append(f"{'Oy' if uz else 'Месяц'}: {pe.EXPENSE} {fin.fmt_money(month.expense)}{change_text}{top_part}")
     if recurring:
         remaining, pending = fin.recurring_remaining(recurring, today)
         if remaining > 0:
-            fin_lines.append(f"🔁 {'To`lovlar' if uz else 'Платежи'}: {fin.fmt_money(remaining)}")
-            fin_lines.append(f"{'Erkin' if uz else 'Свободно'}: <b>{fin.fmt_money(snap.wallet - remaining)}</b>")
+            fin_lines.append(f"🔁 {'To`lovlar' if uz else 'Платежи'}: {fin.fmt_money(remaining)} · {'Erkin' if uz else 'Свободно'}: <b>{fin.fmt_money(snap.wallet - remaining)}</b>")
     if limits and month:
         for st in fin.budget_statuses(month, limits)[:4]:
             flag = "🚫" if st.ratio >= 1 else "⚠️" if st.ratio >= 0.8 else "🎯"
             fin_lines.append(f"{flag} {cats.label(st.category, lang)}: {fin.fmt_money(st.spent)} / {fin.fmt_money(st.limit)} · {ui.pct(st.ratio)}")
-    if b["lent"] or b["debt"]:
-        fin_lines.append("")
+    debt_parts = []
     if b["lent"]:
-        fin_lines.append(f"🤝 {'Menga qarz' if uz else 'Мне должны'}: {fin.fmt_money(b['lent'])}")
+        debt_parts.append(f"🤝 {'Menga' if uz else 'Мне'}: {fin.fmt_money(b['lent'])}")
     if b["debt"]:
-        fin_lines.append(f"📌 {'Mening qarzim' if uz else 'Я должен'}: {fin.fmt_money(b['debt'])}")
-    finance_card = ui.card(f"{pe.WALLET} <b>{'Moliya' if uz else 'Финансы'}</b>", fin_lines)
+        debt_parts.append(f"📌 {'Qarzim' if uz else 'Долг'}: {fin.fmt_money(b['debt'])}")
+    if debt_parts:
+        fin_lines.append("  ·  ".join(debt_parts))
+    finance_card = ui.card(f"{pe.WALLET} <b>{'Moliya' if uz else 'Финансы'}</b>", fin_lines, expandable=len(fin_lines) > 6)
 
     # --- питание
     totals = nutri.totals(logs)
@@ -91,9 +88,8 @@ async def build_dashboard(profile: Profile) -> str:
         ratio = eaten / target
         left = max(0.0, target - eaten)
         nut_lines = [
-            f"{fin.bar(ratio, 12)} {ui.pct(ratio)}",
-            f"<b>{int(eaten)}</b> / {int(target)} {'kkal' if uz else 'ккал'}",
-            f"{'Qoldi' if uz else 'Осталось'}: {int(left)} · {int(totals['meals'])} {'qabul' if uz else 'приёмов'}",
+            f"{fin.bar(ratio, 10)} <b>{ui.pct(ratio)}</b> · <b>{int(eaten)}</b> / {int(target)} {'kkal' if uz else 'ккал'}",
+            f"{'Qoldi' if uz else 'Осталось'}: <b>{int(left)}</b> · {int(totals['meals'])} {'qabul' if uz else 'приёмов'}",
         ]
         if logs:
             nut_lines.append(ui.muted(" · ".join(h(str(r.get("meal_desc") or "")[:22]) for r in logs[:4])))
@@ -240,6 +236,27 @@ async def cmd_help(message: Message, state: FSMContext) -> None:
 @router.callback_query(F.data == "noop")
 async def cb_noop(callback: CallbackQuery) -> None:
     await answer_now(callback)
+
+
+@router.message(Command("clear"))
+@router.message(Command("clean"))
+async def cmd_clear(message: Message, state: FSMContext) -> None:
+    profile = await get_profile(message.from_user)
+    await state.clear()
+    await safe_delete(message)
+    await screen_mod.clear_all(message.bot, message.chat.id)
+    await send_main_menu(message, profile, force_new=True)
+
+
+@router.callback_query(F.data == "menu:clean")
+async def cb_menu_clean(callback: CallbackQuery, state: FSMContext) -> None:
+    profile = await get_profile(callback.from_user)
+    await answer_now(callback, profile.tr("✨ Чат очищен", "✨ Chat tozalandi"))
+    await state.clear()
+    if callback.message is None:
+        return
+    await screen_mod.clear_all(callback.bot, callback.message.chat.id)
+    await send_main_menu(callback.message, profile, force_new=True)
 
 
 @router.callback_query(F.data == "menu:open")

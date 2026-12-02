@@ -728,11 +728,15 @@ async def _add_reminder(ctx: ToolContext, a: dict[str, Any]) -> dict[str, Any]:
     if not hhmm:
         return {"error": "time must be HH:MM"}
     links = [str(x) for x in (a.get("links") or []) if _str(x)] or rem.URL_RE.findall(ctx.text)
+    if not text and not links:
+        return {"error": "укажи текст напоминания (пустое напоминание не создаём)"}
+    if text and text.strip().lower() in {"напоминание", "eslatma", "reminder"} and not links:
+        return {"error": "уточни, о чём именно напомнить — пустое «Напоминание» не создаём"}
     days, once = _days_arg(a.get("days"))
     day = parse_day(a.get("date"), ctx.profile.today)
     if day and not once:
         once = True
-    payload = {"text": text or ("Eslatma" if ctx.profile.lang == "uz" else "Напоминание"), "links": links, "idx": 0, "once": once, "date": day.isoformat() if day else None}
+    payload = {"text": text or (links[0][:60] if links else ""), "links": links, "idx": 0, "once": once, "date": day.isoformat() if day else None}
     row = await db.add_reminder(ctx.uid, text=rem.encode(payload), reminder_time=hhmm, days_of_week=days, tz_name=ctx.profile.tz_name)
     services.invalidate_reminders(ctx.uid)
     undo.push(ctx.uid, {"type": "delete_reminders", "ids": [row.get("id")]})

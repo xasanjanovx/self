@@ -150,7 +150,7 @@ async def send_morning(bot: Bot, profile, us: dict | None = None, *, late_ok: bo
                     f"🔁 Оплатил <b>{it.get('title')}</b> — {fin.fmt_money(float(it.get('amount') or 0))} {profile.currency}?",
                     f"🔁 <b>{it.get('title')}</b> — {fin.fmt_money(float(it.get('amount') or 0))} {profile.currency} to'ladingizmi?",
                 )
-                await bot.send_message(telegram_id, q, reply_markup=recurring_prompt_keyboard(it["id"], profile.lang))
+                await screen_mod.send_note(bot, telegram_id, q, recurring_prompt_keyboard(it["id"], profile.lang), ttl=24 * 3600, min_age=NOTE_MIN_AGE_S)
                 await db.update_recurring(telegram_id, it["id"], {"last_asked_key": local_now.strftime("%Y-%m")})
             services.invalidate_recurring(telegram_id)
         except Exception:
@@ -261,6 +261,13 @@ async def _reminder_tick(bot: Bot) -> None:
             if minutes_now - (hh * 60 + mm) > 180:
                 await db.update_reminder(telegram_id, row["id"], {"last_sent_key": today_key})
             continue
+        # Пропускаем пустые сломанные напоминания без текста и ссылок
+        p_txt = str(payload.get("text") or "").strip().lower()
+        p_links = [x for x in (payload.get("links") or []) if x]
+        if (not p_txt or p_txt in {"напоминание", "eslatma", "reminder"}) and not p_links:
+            await db.update_reminder(telegram_id, row["id"], {"last_sent_key": today_key, "enabled": False})
+            services.invalidate_reminders(telegram_id)
+            continue
         text, next_idx = rem.message(row)
         # 07.10: напоминание — заметка (он стирал их руками): исчезает при нажатии кнопки (не раньше чем через 10 минут) и через 10 часов
         from . import screen as screen_mod
@@ -356,7 +363,7 @@ async def _proactive_tick(bot: Bot) -> None:
                 else:
                     kb = back_to_menu_keyboard(profile.lang)
                 if alert.persistent:
-                    await bot.send_message(telegram_id, text, reply_markup=kb)   # долг со сроком — действие, не заметка
+                    await screen_mod.send_note(bot, telegram_id, text, kb, ttl=24 * 3600, sticky=True)   # важный алерт — не исчезнет от случайной кнопки, но уберётся через сутки
                 else:
                     await screen_mod.send_note(bot, telegram_id, text, kb, ttl=8 * 3600)
                 logger.info("proactive alert %s sent to %s", alert.key, telegram_id)
@@ -575,7 +582,9 @@ async def _daily_tick(bot: Bot) -> None:
                         rows.append([InlineKeyboardButton(text="▶️ " + label, url=lessons.url(res))])
                 extra = daily_tasks.progress(item, now.date())
                 text = f"🔁 <b>{h(item['title'])}</b>" + (f"\n{extra}" if extra else "")
-                await bot.send_message(telegram_id, text, reply_markup=InlineKeyboardMarkup(inline_keyboard=rows))
+                from . import screen as screen_mod
+
+                await screen_mod.send_note(bot, telegram_id, text, InlineKeyboardMarkup(inline_keyboard=rows), ttl=12 * 3600, min_age=NOTE_MIN_AGE_S)
         except TelegramForbiddenError:
             logger.info("daily skipped: user %s blocked the bot", telegram_id)
         except Exception:

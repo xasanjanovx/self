@@ -76,15 +76,22 @@ async def cb_carry(callback: CallbackQuery) -> None:
         await answer_now(callback)
     elif action == "d":
         ok = await carry.delete(profile, task_id)
-        text = profile.tr("🗑 Удалила.", "🗑 O'chirdim.") if ok else profile.tr("Задачи уже нет.", "Vazifa yo'q.")
-        await answer_now(callback)
+        text = profile.tr("🗑 Задача удалена.", "🗑 Vazifa o'chirildi.") if ok else profile.tr("Задачи уже нет.", "Vazifa yo'q.")
+        await answer_now(callback, text)
     else:
         await answer_now(callback)
         return
     try:
-        await callback.message.edit_text(text, reply_markup=None)
+        await callback.message.delete()
     except Exception:
-        await callback.message.answer(text)
+        try:
+            await callback.message.edit_text(text, reply_markup=None)
+        except Exception:
+            pass
+    if action == "s":
+        from .. import screen as screen_mod
+
+        await screen_mod.send_ephemeral(callback.bot, callback.message.chat.id, text, keep_previous=True, ttl=15)
 
 
 async def handle_reply(message: Message, profile, text: str) -> bool:  # noqa: ANN001

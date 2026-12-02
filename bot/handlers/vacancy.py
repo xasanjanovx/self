@@ -87,7 +87,7 @@ def _card_markup(contact_url: str | None, regen: int, *, can_publish: bool = Tru
     if can_publish:
         rows = [
             [_btn("✅ Опубликовать сейчас", "vacancy:publish", style="success"), _btn("💰 Платный пост", "vacancy:paid")],
-            [_btn("📤 Премиум-пост мне", "vacancy:fwd")],
+            [_btn("✨ Rich-превью", "vacancy:rich"), _btn("📤 Премиум-пост мне", "vacancy:fwd")],
             [_btn("🔄 Другой дизайн", "vacancy:img"), _btn("🎨 Промпт (ChatGPT)", "vacancy:prompt")],
             [_btn("📝 Новая вакансия", "vacancy:again")],
         ]
@@ -118,6 +118,9 @@ async def _send_card(message_or_cb, state: FSMContext, chat_id: int, bot, banner
             await bot.delete_message(chat_id, mid)
         except Exception:
             pass
+    if not data.get("vacancy_data"):
+        logger.warning("vacancy _send_card skipped: state cleared while drawing banner")
+        return
     vdata = feed.data_from_dict(data["vacancy_data"])
     post, trimmed = vac.fit_post(vdata, premium=True, footer_url=settings.vacancy_footer_url)
     note = "" if banner else "\n\n⚠️ Баннера нет — нажми «Нарисовать баннер»."
@@ -189,7 +192,11 @@ async def process_vacancy(message: Message, state: FSMContext, profile: Profile,
     except Exception:
         logger.exception("Vacancy banner crashed")
         banner = None
-    await _send_card(message, state, message.chat.id, message.bot, banner, await state.get_data())
+    latest = await state.get_data()
+    merged = {**stored, **latest}
+    if not merged.get("vacancy_data"):
+        merged["vacancy_data"] = stored.get("vacancy_data")
+    await _send_card(message, state, message.chat.id, message.bot, banner, merged)
     await show_panel(message, state, panel_text(lang) + "\n\n✅ Готово — вакансия и баннер ниже. Пришли следующую, когда нужно.", vacancy_panel_keyboard(lang, feed=True))
 
 
@@ -263,6 +270,37 @@ async def cb_prompt(callback: CallbackQuery, state: FSMContext) -> None:
                                     f"🎨 <b>Промпт для ChatGPT</b> — нажми на блок, чтобы скопировать\n<pre>{h(prompt)}</pre>", keep_previous=True)
 
 
+@router.callback_query(F.data == "vacancy:rich")
+async def cb_rich_preview(callback: CallbackQuery, state: FSMContext) -> None:
+    """Превью текущей вакансии в новом формате Telegram Rich Message прямо в личку."""
+    if not _owner_only(callback.from_user.id):
+        await answer_now(callback, "Раздел недоступен", alert=True)
+        return
+    data = await state.get_data()
+    if not data.get("vacancy_data"):
+        await answer_now(callback, "Нет данных вакансии", alert=True)
+        return
+    vdata = feed.data_from_dict(data["vacancy_data"])
+    image = data.get("vacancy_photo_id") or data.get("vacancy_file_id")
+    contact_url = vac.build_contact_url(vdata.telegram)
+    try:
+        from .. import rich_post
+
+        await rich_post.send_rich_vacancy(
+            callback.bot,
+            callback.from_user.id,
+            vdata,
+            image=image,
+            reply_markup=channel_markup(contact_url),
+            footer_url=settings.vacancy_footer_url,
+        )
+    except Exception as exc:
+        logger.warning("Vacancy Rich preview failed: %s", exc)
+        await answer_now(callback, f"Rich-превью не вышло: {str(exc)[:140]}", alert=True)
+        return
+    await answer_now(callback, "✨ Rich-превью отправлено ниже")
+
+
 @router.callback_query(F.data == "vacancy:fwd")
 async def cb_forward(callback: CallbackQuery, state: FSMContext) -> None:
     """Бот не может поставить премиум-эмодзи в канал (Telegram их отбрасывает, проверено 07.10), а в личку — может. Присылаем готовый пост
@@ -333,8 +371,20 @@ async def _publish(callback: CallbackQuery, state: FSMContext, *, paid: bool) ->
     if image is None:
         await answer_now(callback, "Без баннера нельзя — нажми «Нарисовать баннер»", alert=True)
         return
+    used_rich = False
     try:
-        ids, _, post_id = await _send_post(callback.bot, target, post, image, markup)
+        if channel and feed.cfg("rich_channel"):
+            try:
+                from .. import rich_post
+
+                ids, _, post_id = await rich_post.send_rich_vacancy(
+                    callback.bot, target, vdata, image=image, reply_markup=markup, footer_url=settings.vacancy_footer_url
+                )
+                used_rich = True
+            except Exception as exc:
+                logger.warning("Vacancy Rich publish failed (%s) — fallback to standard post", exc)
+        if not used_rich:
+            ids, _, post_id = await _send_post(callback.bot, target, post, image, markup)
     except Exception as exc:
         logger.exception("Vacancy publish failed")
         await answer_now(callback, f"{profile.tr('Ошибка', 'Xato')}: {str(exc)[:150]}", alert=True)
@@ -350,7 +400,7 @@ async def _publish(callback: CallbackQuery, state: FSMContext, *, paid: bool) ->
         return
     feed.mark_own(ids)
     feed.note_feed_post()
-    premium_note = await upgrade_premium(callback.bot, ids, post, markup)           # премиум-эмодзи ставит аккаунт владельца
+    premium_note = "" if used_rich else await upgrade_premium(callback.bot, ids, post, markup)           # премиум-эмодзи ставит аккаунт владельца
     warn = f"\n⚠️ {premium_note}" if premium_note else ""
     link = f"https://t.me/{str(channel).lstrip('@')}/{post_id}" if str(channel).startswith("@") else ""
     from .. import screen as screen_mod

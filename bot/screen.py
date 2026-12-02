@@ -198,6 +198,25 @@ async def clear_ephemerals(bot: Bot, chat_id: int, *, keep: int | None = None, h
     _spawn(_forget(chat_id, todo))
 
 
+async def clear_all(bot: Bot, chat_id: int) -> int:
+    """Полная уборка чата по кнопке «🧹 Очистить» или /clear: удаляет все временные, заметки, графики и записи из БД."""
+    await clear_sent(bot, chat_id)
+    await clear_ephemerals(bot, chat_id, honor_min_age=False)
+    await drop_chart(bot, chat_id)
+    removed = 0
+    if _trash is not None:
+        try:
+            rows = await _trash.list_ephemerals(chat_id=chat_id)
+            ids = [abs(int(r["message_id"])) for r in rows]
+            if ids:
+                await asyncio.gather(*(_safe_delete(bot, chat_id, mid) for mid in ids))
+                await _forget(chat_id, ids)
+                removed = len(ids)
+        except Exception:
+            logger.debug("clear_all trash sweep failed", exc_info=True)
+    return removed
+
+
 async def sweep(bot: Bot) -> int:
     """Удалить временные сообщения, у которых вышел срок (фоновый воркер, раз в минуту)."""
     if _trash is None:

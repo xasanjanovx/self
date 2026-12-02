@@ -514,7 +514,7 @@ AD_CATEGORIES = {
 def _defaults() -> dict[str, Any]:
     # режима «сам размещает» нет: он потребовал, чтобы каждый пост спрашивали у него; картинка — всегда (фото обязательно с текстом)
     return {"window_from": SEND_FROM, "window_to": SEND_TO, "gap_min": 90, "card_gap_min": 120, "protect_hours": PROTECT_MIN_HOURS,
-            "require_salary": REQUIRE_SALARY, "off_designs": [], "ads_on": True, "ads_mode": "delete",
+            "require_salary": REQUIRE_SALARY, "rich_channel": False, "off_designs": [], "ads_on": True, "ads_mode": "delete",
             "ads_cats": {"credit": True, "bank": False, "bets": True, "insure": True}}
 
 
@@ -845,11 +845,27 @@ async def pull_all(ai: Any | None = None, now: datetime | None = None) -> dict[s
         except FeedUnavailable:
             raise
         except Exception as exc:
-            logger.warning("vacancy_feed: канал @%s не прочитался: %s: %s", name, type(exc).__name__, exc)
-            load()["sources"][name]["error"] = f"{type(exc).__name__}"
+            src_obj = load()["sources"][name]
+            msg = str(exc)
+            permanent = (
+                "no user has" in msg.lower()
+                or "username not occupied" in msg.lower()
+                or "username invalid" in msg.lower()
+                or type(exc).__name__ in {"UsernameNotOccupiedError", "UsernameInvalidError", "ChannelPrivateError"}
+            )
+            fails = int(src_obj.get("fail_count") or 0) + 1
+            src_obj["fail_count"] = fails
+            src_obj["error"] = f"{type(exc).__name__}"
+            if permanent and fails >= 3:
+                src_obj["status"] = "rejected"
+                src_obj["error"] = f"auto-disabled: {type(exc).__name__}"
+                logger.warning("vacancy_feed: канал @%s отключён после %d сбоев (%s: %s)", name, fails, type(exc).__name__, exc)
+            else:
+                logger.warning("vacancy_feed: канал @%s не прочитался (%d): %s: %s", name, fails, type(exc).__name__, exc)
             save()
             continue
         load()["sources"][name].pop("error", None)
+        load()["sources"][name].pop("fail_count", None)
         total["sources"] += 1
         for key in ("queued", "rejected", "errors"):
             total[key] += counts[key]

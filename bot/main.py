@@ -107,12 +107,14 @@ async def on_startup(bot: Bot) -> None:
         await bot.set_my_commands(
             [
                 BotCommand(command="menu", description="Главное меню / Asosiy menyu"),
+                BotCommand(command="clear", description="Очистить чат / Chatni tozalash"),
                 BotCommand(command="dashboard", description="Аналитика / Tahlil"),
                 BotCommand(command="help", description="Помощь / Yordam"),
             ]
         )
         await bot.set_my_commands(
             [BotCommand(command="menu", description="Main menu"),
+             BotCommand(command="clear", description="Clean chat"),
              BotCommand(command="dashboard", description="Analytics"), BotCommand(command="help", description="Help")],
             language_code="en",
         )
@@ -122,6 +124,7 @@ async def on_startup(bot: Bot) -> None:
         for owner_id in sorted(settings.allowed_telegram_ids):
             await bot.set_my_commands(
                 [BotCommand(command="menu", description="Главное меню / Asosiy menyu"),
+                 BotCommand(command="clear", description="Очистить чат / Chatni tozalash"),
                  BotCommand(command="cloud", description="Google Cloud баланс ($300 + $30)"),
                  BotCommand(command="vacancy", description="Вакансии (админ)"),
                  BotCommand(command="dashboard", description="Аналитика / Tahlil"),

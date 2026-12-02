@@ -122,6 +122,26 @@ async def generate(prompt: str, *, client: Any | None = None, models: tuple[str,
     raise ImageError("; ".join(errors)[:400])
 
 
+def normalize_for_telegram(image: bytes, *, max_side: int = 2048, max_bytes: int = 4_500_000) -> bytes:
+    """Гарантирует валидный RGB JPEG в пределах лимитов Telegram (убирает TelegramBadRequest: IMAGE_PROCESS_FAILED)."""
+    from PIL import Image
+
+    im = Image.open(BytesIO(image))
+    if im.mode != "RGB":
+        im = im.convert("RGB")
+    w, h = im.size
+    if max(w, h) > max_side:
+        scale = max_side / max(w, h)
+        im = im.resize((max(1, round(w * scale)), max(1, round(h * scale))), Image.LANCZOS)
+    for quality in (92, 86, 78):
+        out = BytesIO()
+        im.save(out, "JPEG", quality=quality, optimize=True, subsampling=0 if quality >= 90 else 1)
+        data = out.getvalue()
+        if len(data) <= max_bytes or quality == 78:
+            return data
+    return data
+
+
 def add_logo(image: bytes, *, logo_path: Path | None = None) -> bytes:
     """Логотип канала — в левый нижний угол, без жёлтой плашки: на тёмном фоне — светлая версия (жёлтый круг и слово, белый слоган),
     на светлом — тёмно-синяя; какая нужна — по яркости фона под ним. Мягкая тень, чтобы сидел на фото. На выходе JPEG (в Telegram он
@@ -130,6 +150,9 @@ def add_logo(image: bytes, *, logo_path: Path | None = None) -> bytes:
     from PIL import Image, ImageFilter
 
     base = Image.open(BytesIO(image)).convert("RGBA")
+    if max(base.size) > 2048:
+        scale = 2048 / max(base.size)
+        base = base.resize((max(1, round(base.width * scale)), max(1, round(base.height * scale))), Image.LANCZOS)
     width = max(40, int(base.width * LOGO_WIDTH_SHARE))
     margin = int(base.width * LOGO_MARGIN_SHARE)
     source = Image.open(logo_path or LOGO_LIGHT).convert("RGBA")
@@ -157,8 +180,9 @@ def add_logo(image: bytes, *, logo_path: Path | None = None) -> bytes:
     base = Image.alpha_composite(base, glow)
     base.alpha_composite(logo, (x, y))
     out = BytesIO()
-    base.convert("RGB").save(out, "JPEG", quality=92, optimize=True)
-    return out.getvalue()
+    base.convert("RGB").save(out, "JPEG", quality=92, optimize=True, subsampling=0)
+    data = out.getvalue()
+    return data if len(data) <= 4_500_000 else normalize_for_telegram(data)
 
 
 ATTEMPTS = 3                          # столько раз перерисовываем, если проверка баннера не прошла
@@ -242,9 +266,15 @@ async def vacancy_image(data: VacancyData, scene: str | None = None, *, design: 
             break
     try:
         final = await asyncio.to_thread(add_logo, raw)
-    except Exception as exc:  # логотип не лёг — лучше без него, чем без картинки
+    except Exception as exc:  # логотип не лёг — большую картинку сжимаем в JPEG, чтобы Telegram не отдал IMAGE_PROCESS_FAILED
         logger.warning("image_gen: логотип не добавился (%s)", exc)
-        final = raw
+        if len(raw) > 2_000_000:
+            try:
+                final = await asyncio.to_thread(normalize_for_telegram, raw)
+            except Exception:
+                final = raw
+        else:
+            final = raw
     if ok is None:
         warning = "⚠️ Текст на картинке не удалось проверить автоматически: сверь телефон и сумму. Если неверно — «Другая картинка»."
     elif ok is False:
@@ -254,4 +284,4 @@ async def vacancy_image(data: VacancyData, scene: str | None = None, *, design: 
     return Banner(final, warning, design if isinstance(design, str) else (design or {}).get("id", ""))
 
 
-__all__ = ["vacancy_image", "inspect", "generate", "add_logo", "build_prompt", "Banner", "ImageError", "MODELS"]
+__all__ = ["vacancy_image", "inspect", "generate", "add_logo", "normalize_for_telegram", "build_prompt", "Banner", "ImageError", "MODELS"]

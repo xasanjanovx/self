@@ -469,15 +469,48 @@ def _clean_surahs(raw: Any) -> list[dict[str, int]]:
     return out[:3]
 
 
-async def _remove_dropped_auto_tasks(profile: Profile, before: list[dict[str, Any]], after: list[dict[str, Any]]) -> None:
-    """Убрали пункт из плана (правка или «Заново») — созданная им задача тоже удаляется, если она не сделана. Свои прежние задачи
-    и задачи, которые остались в плане, не трогаем."""
+def drop_ref(uid: int, ref_type: str, ref_id: str) -> bool:
+    """Убрать пункт из сохранённого плана дня, когда связанная задача/ежедневное дело удалено."""
+    st = load(uid)
+    items = st.get("items") or []
+    kept = [it for it in items if not ((it.get("ref") or {}).get("type") == ref_type and str((it.get("ref") or {}).get("id")) == str(ref_id))]
+    if len(kept) == len(items):
+        return False
+    st["items"] = kept
+    st["updated_at"] = time.time()
+    save(uid, st)
+    return True
+
+
+_DELETE_INTENT_RE = re.compile(r"(удал|убер|убра|сотр|очист|o['`ʻ‘’]?chir|olib\s+tashla|bekor)", re.IGNORECASE)
+
+
+async def _remove_dropped_auto_tasks(
+    profile: Profile,
+    before: list[dict[str, Any]],
+    after: list[dict[str, Any]],
+    *,
+    delete_linked: bool = False,
+) -> None:
+    """Убрали пункт из плана (правка или «Заново») — созданная им задача удаляется.
+    Если пользователь явно попросил удалить/убрать пункт в правке плана (`delete_linked=True`),
+    удаляем и связанную задачу в Supabase + сбрасываем счётчик carry, чтобы она не воскресла завтра."""
+    from . import carry
+
     kept = {str((it.get("ref") or {}).get("id")) for it in after if (it.get("ref") or {}).get("type") == "task"}
-    ids = [it["ref"]["id"] for it in before if it.get("auto") and not it.get("done") and (it.get("ref") or {}).get("type") == "task"
-           and str(it["ref"]["id"]) not in kept]
+    ids = [
+        it["ref"]["id"]
+        for it in before
+        if (delete_linked or it.get("auto"))
+        and not it.get("done")
+        and (it.get("ref") or {}).get("type") == "task"
+        and str(it["ref"]["id"]) not in kept
+    ]
     if ids and db.available("tasks"):
         try:
             await db.delete_tasks(profile.telegram_id, ids)
+            for tid in ids:
+                carry.reset(profile.telegram_id, tid)
             services.invalidate(profile.telegram_id, "tasks")
         except Exception:
             logger.warning("plan: задачи не удалил", exc_info=True)
@@ -516,13 +549,13 @@ async def _publish(bot, profile: Profile, st: dict[str, Any], *, edit: bool, pin
 
 async def send_quran(bot, profile: Profile, st: dict[str, Any]) -> int:  # noqa: ANN001
     """Суры из плана — текст и транслитерация латиницей отдельными сообщениями (bot/quran.py). Возвращает, сколько сообщений."""
-    from . import quran
+    from . import quran, screen as screen_mod
 
     sent = 0
     for s in st.get("surahs") or []:
         for text in await quran.messages(s["surah"], s.get("from"), s.get("to") or None, lang=profile.lang):
-            await bot.send_message(profile.telegram_id, text, parse_mode="HTML")
-            sent += 1
+            if await screen_mod.send_note(bot, profile.telegram_id, text, ttl=12 * 3600, parse_mode="HTML") is not None:
+                sent += 1
     if sent:
         st["quran_sent"] = st.get("day")
     return sent
@@ -567,7 +600,7 @@ async def edit(bot, profile: Profile, ask: str) -> dict[str, Any] | None:  # noq
         return None
     persona = await services.persona(uid)
     st = await build_state(profile, persona, day=date.fromisoformat(old["day"]), previous=old, ask=ask)
-    await _remove_dropped_auto_tasks(profile, old.get("items") or [], st["items"])
+    await _remove_dropped_auto_tasks(profile, old.get("items") or [], st["items"], delete_linked=bool(_DELETE_INTENT_RE.search(ask or "")))
     st["updated_at"] = time.time()
     st = await _publish(bot, profile, st, edit=True)
     save(uid, st)
@@ -724,11 +757,13 @@ def review_keyboard(profile: Profile):  # noqa: ANN201
 async def send_review(bot, profile: Profile, persona) -> bool:  # noqa: ANN001
     from aiogram.types import LinkPreviewOptions
 
+    from . import screen as screen_mod
+
     card, facts = await review_facts(profile)
     raw = await _ask_json(REVIEW_PROMPT.format(name=profile.first_name or "пользователя", rules=_persona_rules(profile, persona), data="\n".join(facts)),
                           max_tokens=3000)
-    await bot.send_message(profile.telegram_id, render_review(profile, card, raw, profile.today), reply_markup=review_keyboard(profile),
-                           parse_mode="HTML", link_preview_options=LinkPreviewOptions(is_disabled=True))
+    await screen_mod.send_note(bot, profile.telegram_id, render_review(profile, card, raw, profile.today), review_keyboard(profile),
+                               ttl=12 * 3600, parse_mode="HTML", link_preview_options=LinkPreviewOptions(is_disabled=True))
     return True
 
 
@@ -786,7 +821,9 @@ async def send_week(bot, profile: Profile, persona) -> bool:  # noqa: ANN001
         lines.append(f"<i>{h(str(raw['closing']))}</i>")
     lines.append("<i>" + profile.tr("Хотите поменять цели — просто напишите или надиктуйте. Утренний план дня будет опираться на них.",
                                     "O'zgartirmoqchi bo'lsangiz — yozing. Ertalabki reja shularga tayanadi.") + "</i>")
-    await bot.send_message(uid, "\n\n".join(lines), parse_mode="HTML", link_preview_options=LinkPreviewOptions(is_disabled=True))
+    from . import screen as screen_mod
+
+    await screen_mod.send_note(bot, uid, "\n\n".join(lines), ttl=24 * 3600, parse_mode="HTML", link_preview_options=LinkPreviewOptions(is_disabled=True))
     return True
 
 
@@ -800,6 +837,6 @@ async def maybe_send_week(bot, profile: Profile, week_key: str) -> bool:  # noqa
     return await send_week(bot, profile, await services.persona(uid))
 
 
-__all__ = ["render", "keyboard", "send", "edit", "toggle", "mark_done", "load", "save", "is_plan_message", "place_info", "prayers",
+__all__ = ["render", "keyboard", "send", "edit", "toggle", "mark_done", "drop_ref", "load", "save", "is_plan_message", "place_info", "prayers",
            "mosques_for", "mosques_block", "gather", "build_state", "send_quran", "maybe_send_week", "sync_done", "review_facts", "render_review",
            "review_keyboard"]

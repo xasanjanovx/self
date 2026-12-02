@@ -53,7 +53,7 @@ async def _not_understood(message: Message, profile: Profile, transcript: str | 
         notice = profile.tr("JES сейчас недоступен — повтори через минуту.", "JES hozir ishlamayapti — bir daqiqadan so'ng qaytaring.")
     # возвращаем главный экран (мог остаться «⏳ …») и показываем короткую подсказку
     await send_main_menu(message, profile)
-    await screen_mod.send_ephemeral(message.bot, message.chat.id, f"{pe.CROSS} {notice}", keep_previous=True)
+    await screen_mod.send_ephemeral(message.bot, message.chat.id, f"{pe.CROSS} {notice}", keep_previous=True, ttl=60)
 
 
 MENU_WORDS = {"start", "/start", "menu", "/menu", "меню", "menyu", "главная", "bosh sahifa"}

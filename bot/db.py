@@ -14,10 +14,47 @@ from typing import Any, Callable
 from zoneinfo import ZoneInfo
 
 from supabase import AsyncClient, AsyncClientOptions, create_async_client
+import httpx
 
 from .config import Settings
 
 logger = logging.getLogger(__name__)
+
+_SUPABASE_RETRY_STATUSES = {429, 500, 502, 503, 504}
+
+
+class _RetryingTransport(httpx.AsyncBaseTransport):
+    """Повторяет временные сбои Supabase/PostgREST (502/503/504/обрыв сети), чтобы фоновые воркеры и дашборд не падали."""
+
+    def __init__(self, wrapped: httpx.AsyncBaseTransport, attempts: int = 3) -> None:
+        self._wrapped = wrapped
+        self._attempts = attempts
+
+    async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
+        idempotent = request.method.upper() in {"GET", "HEAD", "OPTIONS", "PUT", "DELETE"}
+        max_tries = self._attempts if idempotent else 2
+        last_exc: Exception | None = None
+        for attempt in range(1, max_tries + 1):
+            try:
+                resp = await self._wrapped.handle_async_request(request)
+                if resp.status_code not in _SUPABASE_RETRY_STATUSES or attempt >= max_tries:
+                    return resp
+                await resp.aclose()
+                delay = 0.4 * attempt
+                logger.warning("Supabase transient %s on %s %s — retry %d/%d in %.1fs", resp.status_code, request.method, request.url.path, attempt, max_tries, delay)
+                await asyncio.sleep(delay)
+            except (httpx.TimeoutException, httpx.NetworkError, httpx.RemoteProtocolError) as exc:
+                last_exc = exc
+                if attempt >= max_tries:
+                    raise
+                delay = 0.4 * attempt
+                logger.warning("Supabase network error (%s) on %s — retry %d/%d in %.1fs", type(exc).__name__, request.url.path, attempt, max_tries, delay)
+                await asyncio.sleep(delay)
+        assert last_exc is not None
+        raise last_exc
+
+    async def aclose(self) -> None:
+        await self._wrapped.aclose()
 
 PAGE = 1000
 
@@ -58,6 +95,12 @@ class Database:
             self._settings.supabase_service_role_key,
             options=options,
         )
+        try:
+            sess = getattr(getattr(self.client, "postgrest", None), "session", None)
+            if sess is not None and getattr(sess, "_transport", None) is not None and not isinstance(sess._transport, _RetryingTransport):
+                sess._transport = _RetryingTransport(sess._transport)
+        except Exception:
+            logger.debug("Supabase retry transport hook skipped", exc_info=True)
 
     def _t(self, name: str) -> str:
         return f"{self.table_prefix}{name}"

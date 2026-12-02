@@ -158,13 +158,53 @@ async def send(bot: Bot, profile: Profile, p: Persona, *, voice: bool = False) -
     return True
 
 
+def _local_week_file(uid: int):  # noqa: ANN202
+    import os
+    from pathlib import Path
+
+    folder = os.getenv("DATA_DIR")
+    return Path(folder) / f"weekly_sent_{int(uid)}.json" if folder else None
+
+
+def _local_week_key(uid: int) -> str | None:
+    import json
+
+    p = _local_week_file(uid)
+    if p is None or not p.exists():
+        return None
+    try:
+        return str((json.loads(p.read_text(encoding="utf-8")) or {}).get("weekly_voice_key") or "") or None
+    except Exception:
+        return None
+
+
+def _save_local_week_key(uid: int, due_key: str) -> None:
+    import json
+
+    p = _local_week_file(uid)
+    if p is None:
+        return
+    try:
+        p.write_text(json.dumps({"weekly_voice_key": due_key}, ensure_ascii=False), encoding="utf-8")
+    except OSError:
+        logger.debug("weekly: локальная отметка не сохранилась", exc_info=True)
+
+
 async def maybe_send(bot: Bot, profile: Profile, due_key: str) -> bool:
     """Один раз за неделю (due_key — «2026-W40»), только владельцу JES."""
     uid = profile.telegram_id
     us = await services.user_settings(uid)
-    if us.get("weekly_voice_key") == due_key or us.get("weekly_voice") is False:
+    if us.get("weekly_voice_key") == due_key or _local_week_key(uid) == due_key or us.get("weekly_voice") is False:
         return False
-    await services.save_user_settings(uid, {"weekly_voice_key": due_key})
+    _save_local_week_key(uid, due_key)
+    try:
+        await services.save_user_settings(uid, {"weekly_voice_key": due_key})
+    except Exception as exc:
+        # В старой схеме Supabase может не быть колонки weekly_voice_key (PGRST204) — локальная отметка уже защитила от повторов
+        if "PGRST204" in str(exc) or "weekly_voice_key" in str(exc):
+            logger.info("weekly: колонки weekly_voice_key нет в user_settings, использую локальное хранилище")
+        else:
+            logger.warning("weekly: save_user_settings не вышел: %s", exc)
     return await send(bot, profile, await services.persona(uid), voice=us.get("weekly_voice") is True)
 
 

@@ -47,16 +47,19 @@ def settings_text() -> str:
         f"Между карточками: <b>{gap_label(int(feed.cfg('card_gap_min')))}</b>",
         f"Защита платного поста: <b>{feed.protect_seconds() / 3600:.0f} ч</b>",
         f"Зарплата обязательна: <b>{'да' if feed.cfg('require_salary') else 'нет'}</b>",
+        f"Формат канала: <b>{'✨ Rich-статья (Bot API 10.2)' if feed.cfg('rich_channel') else '📝 Обычный пост'}</b>",
         f"Дизайны: <b>{designs} из {len(vac.DESIGNS)}</b>",
     ])
 
 
 def settings_keyboard() -> InlineKeyboardMarkup:
     start, end = feed.window()
+    rich_on = bool(feed.cfg("rich_channel"))
     return InlineKeyboardMarkup(inline_keyboard=[
         [_btn(f"📥 В день: {feed.load()['cap']}", "vf:s:cap"), _btn(f"🕗 С {start:02d}:00", "vf:s:wf"), _btn(f"🕘 До {end:02d}:00", "vf:s:wt")],
         [_btn(f"⏱ Между карточками: {gap_label(int(feed.cfg('card_gap_min')))}", "vf:s:gap"), _btn(f"🛡 Защита: {feed.protect_seconds() / 3600:.0f} ч", "vf:s:prot")],
         [_btn(f"💰 Зарплата обязательна: {'да' if feed.cfg('require_salary') else 'нет'}", "vf:s:sal")],
+        [_btn(f"✨ Формат канала: {'Rich-статья' if rich_on else 'Обычный'}", "vf:s:rich")],
         [_btn(f"🎨 Дизайны ({len(feed.allowed_designs())}/{len(vac.DESIGNS)})", "vf:ds"), _btn("🛡 Реклама и защита", "vf:ads")],
         [_btn("⬅️ Назад", "vf:panel")],
     ])
@@ -88,6 +91,8 @@ async def cb_setting(callback: CallbackQuery) -> None:
         feed.set_cfg("protect_hours", _next(feed.PROTECT_CHOICES, int(feed.protect_seconds() // 3600)))
     elif key == "sal":
         feed.set_cfg("require_salary", not feed.cfg("require_salary"))
+    elif key == "rich":
+        feed.set_cfg("rich_channel", not feed.cfg("rich_channel"))
     await answer_now(callback, note)
     await _show_settings(callback)
 

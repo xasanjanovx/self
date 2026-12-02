@@ -17,6 +17,11 @@ from typing import Any
 logger = logging.getLogger(__name__)
 
 ALL_DAYS = [1, 2, 3, 4, 5, 6, 7]   # пн..вс (isoweekday)
+_EMPTY_TITLES = {"", "напоминание", "напомни", "eslatma", "eslat", "reminder"}
+
+
+def is_placeholder_title(title: Any) -> bool:
+    return " ".join(str(title or "").strip().lower().split()) in _EMPTY_TITLES
 
 
 def _file(uid: int):  # noqa: ANN202
@@ -49,8 +54,8 @@ def _hhmm(value: Any) -> str | None:
 
 def add(uid: int, title: str, *, at: str | None = None, days: list[int] | None = None, link: str = "", total: int | None = None) -> dict[str, Any]:
     title = " ".join(str(title or "").split())[:120]
-    if not title:
-        raise ValueError("пустое название")
+    if is_placeholder_title(title):
+        raise ValueError("укажите, о чём именно напоминать — пустое «Напоминание» не создаём")
     rows = all_items(uid)
     old = find(uid, title)
     item = {**(old or {}), "id": (old or {}).get("id") or uuid.uuid4().hex[:8], "title": title, "time": _hhmm(at),
@@ -118,6 +123,8 @@ def due(uid: int, now: datetime) -> list[dict[str, Any]]:
     today = now.date().isoformat()
     out = []
     for h in all_items(uid):
+        if is_placeholder_title(h.get("title")):
+            continue
         if not h.get("time") or not is_today(h, now.date()):
             continue
         if today in {h.get("last_done"), h.get("skipped"), h.get("reminded")}:

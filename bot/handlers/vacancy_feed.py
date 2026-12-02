@@ -239,6 +239,11 @@ async def _send_post(bot: Bot, chat_id: int | str, post: str, image: bytes | str
     if image is None:
         msg = await bot.send_message(chat_id, post, reply_markup=markup)
         return [msg.message_id], None, msg.message_id
+    if isinstance(image, bytes):
+        try:
+            image = image_gen.normalize_for_telegram(image)
+        except Exception:
+            pass
     photo = BufferedInputFile(image, filename="vacancy.jpg") if isinstance(image, bytes) else image
     if vac.visible_len(post) <= vac.CAPTION_LIMIT:
         msg = await bot.send_photo(chat_id, photo, caption=post, reply_markup=markup)
@@ -271,7 +276,7 @@ def _card_markup(cand: dict[str, Any], contact_url: str | None, *, can_publish: 
     if can_publish:
         rows = [
             [_btn("✅ Опубликовать сейчас", f"vf:pub:{cid}", style="success"), _btn("⏭ Пропустить", f"vf:skip:{cid}")],
-            [_btn("📤 Премиум-пост мне", f"vf:fwd:{cid}")],
+            [_btn("✨ Rich-превью", f"vf:rich:{cid}"), _btn("📤 Премиум-пост мне", f"vf:fwd:{cid}")],
             [_btn("🔄 Другая картинка", f"vf:img:{cid}"), source],
         ]
     else:
@@ -401,12 +406,25 @@ async def publish_candidate(bot: Bot, cand: dict[str, Any]) -> tuple[list[int], 
     if image is None:
         raise RuntimeError("нет картинки — сначала нарисуй её кнопкой «Другая картинка»")
     markup = channel_markup(contact_url)
-    ids, _, post_id = await _send_post(bot, settings.vacancy_channel, post, image, markup)
+    used_rich = False
+    if feed.cfg("rich_channel"):
+        try:
+            from .. import rich_post
+
+            vdata = feed.data_from_dict(cand["data"])
+            ids, _, post_id = await rich_post.send_rich_vacancy(
+                bot, settings.vacancy_channel, vdata, image=image, reply_markup=markup, footer_url=settings.vacancy_footer_url
+            )
+            used_rich = True
+        except Exception as exc:
+            logger.warning("vacancy_feed: Rich-публикация не вышла (%s) — отправляю обычным постом", exc)
+    if not used_rich:
+        ids, _, post_id = await _send_post(bot, settings.vacancy_channel, post, image, markup)
     feed.mark_own(ids)
     feed.note_feed_post()
     feed.mark_handled(cand, "published")
     feed.save()
-    cand["premium_note"] = await upgrade_premium(bot, ids, post, markup)       # → в заметке о публикации
+    cand["premium_note"] = "" if used_rich else await upgrade_premium(bot, ids, post, markup)       # → в заметке о публикации
     return ids, post_id
 
 
@@ -449,6 +467,34 @@ async def cb_publish(callback: CallbackQuery) -> None:
     if cand.get("premium_note"):
         warn += f"\n⚠️ {cand['premium_note']}"
     await screen_mod.send_note(callback.bot, cand["chat_id"], "✅ Опубликовано в канал" + (f": {link}" if link else "") + warn, ttl=60 if warn else 20)
+
+
+@router.callback_query(F.data.startswith("vf:rich:"))
+async def cb_rich_preview(callback: CallbackQuery) -> None:
+    """Отправить владельцу в личку превью этой вакансии в новом формате Telegram Rich Message (статья)."""
+    cand = feed.get_candidate(callback.data.split(":", 2)[2])
+    if cand is None:
+        await answer_now(callback, "Вакансия не найдена", alert=True)
+        return
+    image = cand.get("file_id") or _read_image(cand["id"])
+    vdata = feed.data_from_dict(cand["data"])
+    contact_url = vac.build_contact_url(vdata.telegram)
+    try:
+        from .. import rich_post
+
+        await rich_post.send_rich_vacancy(
+            callback.bot,
+            callback.from_user.id,
+            vdata,
+            image=image,
+            reply_markup=channel_markup(contact_url),
+            footer_url=settings.vacancy_footer_url,
+        )
+    except Exception as exc:
+        logger.warning("vacancy_feed: Rich preview failed: %s", exc)
+        await answer_now(callback, f"Rich-превью не вышло: {str(exc)[:140]}", alert=True)
+        return
+    await answer_now(callback, "✨ Rich-превью отправлено ниже")
 
 
 @router.callback_query(F.data.startswith("vf:fwd:"))

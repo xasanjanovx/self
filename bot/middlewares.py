@@ -305,13 +305,17 @@ async def global_error_handler(event: ErrorEvent) -> bool:
             else "⚠️ Что-то пошло не так. Попробуй ещё раз через минуту."
         )
         if msg is not None:
-            await msg.answer(text)
+            from . import screen as screen_mod
+
+            await screen_mod.send_ephemeral(msg.bot, msg.chat.id, text, keep_previous=True, ttl=90)
         elif cb is not None:
             try:
                 await cb.answer(text, show_alert=True)
             except Exception:
                 if cb.message is not None:
-                    await cb.message.answer(text)
+                    from . import screen as screen_mod
+
+                    await screen_mod.send_ephemeral(cb.bot, cb.message.chat.id, text, keep_previous=True, ttl=90)
     except Exception:
         pass
     return True

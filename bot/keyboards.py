@@ -230,32 +230,37 @@ def _back(lang: str, target: str = "menu:open") -> InlineKeyboardButton:
 
 # ------------------------------------------------------------------ main
 def main_menu_keyboard(lang: str = "ru", *, undo: bool = False, owner: bool = False) -> InlineKeyboardMarkup:
-    """owner — только владелец видит кнопку «Вакансии» (07.10: раздел вакансий — только у админа бота)."""
+    """owner — только владелец видит кнопки «Вакансии» и «Google Cloud»."""
     P = "primary"
-    undo_rows = [[_btn("↩️ " + ("Bekor qilish" if lang == "uz" else "Отменить запись"), "agent:undo", icon=_pe.id_for("🔄"))]] if undo else []
-    return InlineKeyboardMarkup(
-        inline_keyboard=undo_rows + [
-            [
-                _btn(t(lang, "menu_nutrition"), "menu:calorie", style=P, icon=_pe.ID_NUTRITION),
-                _btn(t(lang, "menu_finance"), "menu:finance", style=P, icon=_pe.ID_FINANCE),
-            ],
-            [
-                _btn(t(lang, "menu_tasks"), "menu:tasks", style=P, icon=_pe.ID_TASKS),
-                _btn(t(lang, "menu_goals"), "menu:goals", style=P, icon=_pe.ID_GOAL),
-            ],
-            [
-                _btn("JES" if lang == "uz" else "Джес", "menu:jarvis", style=P, icon=_pe.ID_JARVIS),
-                _btn("Budilnik" if lang == "uz" else "Будильник", "settings:wake", style=P, icon=_pe.ID_ALARM),
-            ],
-            [
-                _btn(t(lang, "menu_settings"), "menu:settings", style="danger", icon=_pe.ID_SETTINGS),  # 27.09: красная — синий и зелёный уже заняты
-                _btn(t(lang, "menu_analytics"), "menu:dashboard", style="success", icon=_pe.ID_ANALYTICS),
-            ],
-        ] + ([[
-            _btn("📣 " + ("Vakansiyalar" if lang == "uz" else "Вакансии"), "menu:vacancy", style="primary"),
-            _btn("☁️ Google Cloud", "cloud:open", style="primary"),
-        ]] if owner else [])
-    )
+    uz = lang == "uz"
+    undo_rows = [[_btn("↩️ " + ("Bekor qilish" if uz else "Отменить запись"), "agent:undo", icon=_pe.id_for("🔄"))]] if undo else []
+    rows = undo_rows + [
+        [
+            _btn(t(lang, "menu_finance"), "menu:finance", style=P, icon=_pe.ID_FINANCE),
+            _btn(t(lang, "menu_nutrition"), "menu:calorie", style=P, icon=_pe.ID_NUTRITION),
+        ],
+        [
+            _btn(t(lang, "menu_tasks"), "menu:tasks", style=P, icon=_pe.ID_TASKS),
+            _btn(t(lang, "menu_goals"), "menu:goals", style=P, icon=_pe.ID_GOAL),
+        ],
+        [
+            _btn("JES" if uz else "Джес", "menu:jarvis", style=P, icon=_pe.ID_JARVIS),
+            _btn("Budilnik" if uz else "Будильник", "settings:wake", style=P, icon=_pe.ID_ALARM),
+        ],
+    ]
+    rows.append([
+        _btn(t(lang, "menu_settings"), "menu:settings", style="danger", icon=_pe.ID_SETTINGS),
+        _btn(t(lang, "menu_analytics"), "menu:dashboard", style="success", icon=_pe.ID_ANALYTICS),
+    ])
+    if owner:
+        rows.append([
+            _btn("📣 " + ("Vakansiyalar" if uz else "Вакансии"), "menu:vacancy", style=P),
+            _btn("☁️ Google Cloud", "cloud:open", style=P),
+        ])
+        rows.append([
+            _btn("🧹 " + ("Chatni tozalash" if uz else "Очистить чат"), "menu:clean"),
+        ])
+    return InlineKeyboardMarkup(inline_keyboard=rows)
 
 
 def settings_keyboard(lang: str = "ru", *, owner: bool = False) -> InlineKeyboardMarkup:

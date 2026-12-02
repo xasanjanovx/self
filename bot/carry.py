@@ -20,6 +20,7 @@ from .profile import Profile, h
 logger = logging.getLogger(__name__)
 
 ASK_AT = 3          # с какого по счёту переноса спрашиваем, а не двигаем
+ASK_MILESTONES = {3, 6, 10, 15}  # не спамим каждый день по 25 раз подряд — спрашиваем только на ключевых отметках
 MAX_ASK_PER_RUN = 3
 
 
@@ -77,10 +78,35 @@ def ask_keyboard(profile: Profile, task_id: Any):  # noqa: ANN201
         [_btn("⏳ " + profile.tr("Отложить на неделю", "Bir haftaga"), f"carry:w:{tid}"), _btn("🗑 " + profile.tr("Удалить", "O'chirish"), f"carry:d:{tid}")]])
 
 
+def _prune(uid: int, open_ids: set[str]) -> None:
+    """Убирает из carry_<uid>.json уже удалённые/выполненные задачи."""
+    data = _load(uid)
+    stale = [k for k in data["counts"] if k not in open_ids]
+    if stale:
+        for k in stale:
+            data["counts"].pop(k, None)
+        _save(uid, data)
+
+
 async def _ask(bot, profile: Profile, row: dict[str, Any], n: int) -> None:  # noqa: ANN001
+    from . import screen as screen_mod
+
+    uid = profile.telegram_id
+    tid = str(row.get("id"))
+    data = _load(uid)
+    entry = data["counts"].setdefault(tid, {"n": n, "day": profile.today.isoformat(), "text": str(row.get("text") or "")[:80]})
+    old_mid = entry.get("msg_id")
+    if old_mid:
+        try:
+            await bot.delete_message(uid, int(old_mid))
+        except Exception:
+            pass
     text = (f"🔁 <b>{profile.tr(f'Эта задача уже {n} раз переносится', f'Bu vazifa {n} marta ko`chirilgan')}</b>\n"
             f"<blockquote>«{h(str(row.get('text') or ''))}»</blockquote>\n{profile.tr('Что с ней сделать?', 'Nima qilamiz?')}")
-    await bot.send_message(profile.telegram_id, text, reply_markup=ask_keyboard(profile, row.get("id")), parse_mode="HTML")
+    mid = await screen_mod.send_note(bot, uid, text, ask_keyboard(profile, row.get("id")), ttl=18 * 3600, min_age=300, parse_mode="HTML")
+    if mid:
+        entry["msg_id"] = int(mid)
+        _save(uid, data)
 
 
 async def _move(bot, profile: Profile, rows: list[dict[str, Any]], to_day: date) -> tuple[int, int]:  # noqa: ANN001
@@ -89,9 +115,9 @@ async def _move(bot, profile: Profile, rows: list[dict[str, Any]], to_day: date)
     for r in rows:
         n = bump(uid, r.get("id"), str(r.get("text") or ""), today)
         if n >= ASK_AT:
-            if asked < MAX_ASK_PER_RUN:
+            if n in ASK_MILESTONES and asked < MAX_ASK_PER_RUN:
                 await _ask(bot, profile, r, n)
-            asked += 1
+                asked += 1
             continue
         await db.update_task(uid, r["id"], {"due_date": to_day.isoformat(), "notified_key": None})
         moved += 1
@@ -104,7 +130,9 @@ async def rollover(bot, profile: Profile) -> tuple[int, int]:  # noqa: ANN001
     if not db.available("tasks"):
         return 0, 0
     today = profile.today
-    overdue = [r for r in await db.list_tasks(profile.telegram_id) if r.get("due_date") and str(r["due_date"])[:10] < today.isoformat()]
+    all_open = await db.list_tasks(profile.telegram_id)
+    _prune(profile.telegram_id, {str(r.get("id")) for r in all_open})
+    overdue = [r for r in all_open if r.get("due_date") and str(r["due_date"])[:10] < today.isoformat()]
     return await _move(bot, profile, overdue, today) if overdue else (0, 0)
 
 
@@ -134,10 +162,17 @@ async def postpone_week(profile: Profile, task_id: str) -> bool:
 async def delete(profile: Profile, task_id: str) -> bool:
     row = await _task(profile, task_id)
     if row is None:
+        reset(profile.telegram_id, task_id)
         return False
     await db.delete_tasks(profile.telegram_id, [row["id"]])
     reset(profile.telegram_id, task_id)
     services.invalidate(profile.telegram_id, "tasks")
+    try:
+        from . import plan as plan_mod
+
+        plan_mod.drop_ref(profile.telegram_id, "task", str(row["id"]))
+    except Exception:
+        pass
     return True
 
 
