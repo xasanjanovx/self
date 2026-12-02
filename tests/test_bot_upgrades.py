@@ -156,7 +156,7 @@ def test_normalize_for_telegram_downscales_huge_rgba_png():
     assert max(im.size) <= 2048
 
 
-def test_rich_vacancy_html_has_headings_mark_lists_banner_and_footer():
+def test_rich_vacancy_html_has_premium_emojis_headings_mark_lists_banner_and_footer():
     data = VacancyData(
         headline="Sotuv menejeri kerak",
         intro="Dinamik rivojlanayotgan jamoaga qo'shiling.",
@@ -174,9 +174,101 @@ def test_rich_vacancy_html_has_headings_mark_lists_banner_and_footer():
     )
     body = rich_post.format_vacancy_rich_html(data, has_banner=True, footer_url="https://t.me/ishdasiz")
     assert '<img src="tg://photo?id=banner"/>' in body
-    assert "<h1>Sotuv menejeri kerak</h1>" in body
+    assert '<h1><tg-emoji emoji-id="5389061359403039918">✅</tg-emoji> Sotuv menejeri kerak</h1>' in body
+    assert '<tg-emoji emoji-id="5877301185639091664">💬</tg-emoji>' in body
+    assert '<tg-emoji emoji-id="5348418461838098123">💰</tg-emoji>' in body
     assert "<mark><b>6 000 000 – 12 000 000 so'm</b></mark>" in body
-    assert "<h3>⚠️ Talablar</h3>" in body and "<ul><li>1+ yil tajriba</li>" in body
-    assert "<h3>🔹 Bonuslar</h3>" in body
+    assert '<h3><tg-emoji emoji-id="5881702736843511327">⚠️</tg-emoji> Talablar</h3>' in body
+    assert '<h3><tg-emoji emoji-id="5879813604068298387">❗️</tg-emoji> Vazifalar</h3>' in body
+    assert '<h3><tg-emoji emoji-id="5985596818912712352">✅</tg-emoji> Qulayliklar</h3>' in body
+    assert '<h3><tg-emoji emoji-id="5886446115905082831">📌</tg-emoji> Bonuslar</h3>' in body
+    assert "<ul><li>1+ yil tajriba</li>" in body
+    assert '<tg-emoji emoji-id="5897938112654348733">📞</tg-emoji>' in body
+    assert '<tg-emoji emoji-id="5875465628285931233">✈️</tg-emoji>' in body
+    assert '<tg-emoji emoji-id="5260450573768990626">➡️</tg-emoji>' in body
     assert 'href="tel:+998901234567"' in body
     assert "<hr/>" in body and "<footer>" in body and "ISHDASIZ" in body
+
+    plain = rich_post.format_vacancy_rich_html(data, has_banner=False, premium=False)
+    assert "<tg-emoji" not in plain
+    assert "<img " not in plain
+
+
+def test_rich_dashboard_has_large_key_metrics_premium_emojis_and_no_photo():
+    from types import SimpleNamespace
+    from bot.handlers.menu import _render_dashboard_rich
+    from bot.profile import Profile
+
+    profile = Profile(
+        telegram_id=8249178218,
+        lang="ru",
+        tz_name="Asia/Tashkent",
+        currency="UZS",
+        first_name="Asad",
+        username="owner",
+    )
+    month = SimpleNamespace(expense=1_250_000, by_category=[("food", 550_000)], expense_change_pct=lambda: -12.0)
+    snap = SimpleNamespace(
+        wallet=4_800_000,
+        balances={"card": 3_200_000, "cash": 1_600_000, "lent": 200_000, "debt": 0},
+        today_expense=85_000,
+        today_income=0,
+        month=month,
+    )
+    data = {
+        "nutrition_profile": {"daily_calories": 2200},
+        "logs": [{"calories": 950, "protein_g": 45, "fat_g": 20, "carbs_g": 90, "meal_desc": "Омлет и кофе"}],
+        "snap": snap,
+        "recurring": [],
+        "limits": [],
+        "goals": [{"kind": "save", "title": "Ноутбук", "target_amount": 10_000_000, "saved_amount": 3_500_000}],
+        "tasks": [{"id": 1, "text": "Позвонить клиенту", "due_at": f"{profile.today.isoformat()}T15:00:00+05:00", "status": "open"}],
+    }
+    html_out = _render_dashboard_rich(profile, data, notice="✅ Записано: такси 25 000")
+    assert "<img " not in html_out
+    assert "<h1>" in html_out and "Привет, Asad</h1>" in html_out
+    assert "<h2><mark><b>4 800 000 UZS</b></mark></h2>" in html_out
+    assert "<h2><b>950</b> / 2200 ккал" in html_out
+    assert "<h3>" in html_out and "<tg-emoji " in html_out
+    assert "<blockquote>" in html_out and "<footer>" in html_out
+    assert "Записано: такси 25 000" in html_out
+
+
+def test_show_rich_screen_uses_edit_and_falls_back_cleanly(monkeypatch):
+    from bot import screen as screen_mod
+
+    screen_mod._screen.clear()
+    screen_mod._loaded.clear()
+    screen_mod._ephemerals.clear()
+
+    # 1) Mock bot without real token falls back to classic show_screen
+    calls = []
+
+    class MockBot:
+        async def send_message(self, chat_id, text, reply_markup=None):
+            calls.append(("send_message", chat_id, text))
+            return type("M", (), {"message_id": 77})()
+
+    mid = asyncio.run(
+        screen_mod.show_rich_screen(MockBot(), 101, "<h1>Rich</h1>", fallback_text="Classic")
+    )
+    assert mid == 77
+    assert calls == [("send_message", 101, "Classic")]
+
+    # 2) Bot with real token edits existing screen in place via edit_rich_message
+    rich_calls = []
+
+    async def fake_edit(token, chat_id, message_id, html_body, *, reply_markup=None):
+        rich_calls.append(("edit", chat_id, message_id, html_body))
+        return {"message_id": message_id}
+
+    monkeypatch.setattr(rich_post, "edit_rich_message", fake_edit)
+
+    class RealishBot:
+        token = "123456:ABCDEF_fake_token"
+
+    mid2 = asyncio.run(
+        screen_mod.show_rich_screen(RealishBot(), 101, "<h1>Updated</h1>", fallback_text="Classic")
+    )
+    assert mid2 == 77
+    assert rich_calls and rich_calls[0][0] == "edit" and rich_calls[0][2] == 77

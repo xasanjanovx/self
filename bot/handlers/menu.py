@@ -27,8 +27,8 @@ from .common import answer_now, get_profile, safe_delete, safe_edit, set_profile
 router = Router(name="menu")
 logger = logging.getLogger(__name__)
 
-async def build_dashboard(profile: Profile) -> str:
-    """Один экран: финансы + питание. Все выборки — параллельно."""
+async def _gather_dashboard(profile: Profile) -> dict:
+    """Собрать все данные главного экрана одним параллельным пакетом."""
     nutrition_profile, logs, snap, recurring, limits, goals, tasks = await asyncio.gather(
         services.nutrition_profile(profile.telegram_id),
         services.today_calorie_logs(profile),
@@ -38,6 +38,27 @@ async def build_dashboard(profile: Profile) -> str:
         services.goals(profile.telegram_id),
         services.tasks(profile.telegram_id),
     )
+    return {
+        "nutrition_profile": nutrition_profile,
+        "logs": logs,
+        "snap": snap,
+        "recurring": recurring,
+        "limits": limits,
+        "goals": goals,
+        "tasks": tasks,
+    }
+
+
+def _render_dashboard_classic(profile: Profile, d: dict, *, notice: str | None = None) -> str:
+    """Классический HTML-дашборд (резерв и совместимость с тестами)."""
+    nutrition_profile = d["nutrition_profile"]
+    logs = d["logs"]
+    snap = d["snap"]
+    recurring = d["recurring"]
+    limits = d["limits"]
+    goals = d["goals"]
+    tasks = d["tasks"]
+
     lang, cur = profile.lang, profile.currency
     uz = lang == "uz"
     today = profile.today
@@ -100,7 +121,193 @@ async def build_dashboard(profile: Profile) -> str:
     # --- цели и дела (только если есть)
     assistant_card = _assistant_card(goals, tasks, today, lang)
 
-    return ui.join(header, finance_card, nutrition_card, assistant_card)
+    body = ui.join(header, finance_card, nutrition_card, assistant_card)
+    if notice:
+        body += f"\n\n{notice}"
+    return body
+
+
+def _notice_to_rich(notice: str) -> str:
+    clean = str(notice or "").strip()
+    if not clean:
+        return ""
+    body = clean.replace("\n", "<br>")
+    if "<blockquote" in body:
+        return body
+    return f"<blockquote>{body}</blockquote>"
+
+
+def _render_dashboard_rich(profile: Profile, d: dict, *, notice: str | None = None) -> str:
+    """Главный экран FLOW в стиле Telegram Rich Article (Bot API 10.2) — БЕЗ фото:
+      • крупный заголовок <h1> с приветствием
+      • акцентные крупные цифры <h2><mark>...</mark></h2> для баланса и калорий
+      • аккуратные блоки <h3> + <blockquote> с премиум-эмодзи
+      • компактная подсказка в <footer>
+    """
+    nutrition_profile = d["nutrition_profile"]
+    logs = d["logs"]
+    snap = d["snap"]
+    recurring = d["recurring"]
+    limits = d["limits"]
+    goals = d["goals"]
+    tasks = d["tasks"]
+
+    lang, cur = profile.lang, profile.currency
+    uz = lang == "uz"
+    en = lang == "en"
+    today = profile.today
+    name = h(profile.first_name or ("Do'st" if uz else ("Friend" if en else "Друг")))
+    b = snap.balances
+    month = snap.month
+
+    greet = "Assalomu alaykum" if uz else ("Hello" if en else "Привет")
+    blocks: list[str] = [
+        f"<h1>{pe.HELLO} {greet}, {name}</h1>",
+        f"<p>{pe.CALENDAR} <i>{ui.human_date(today, lang)}</i></p>",
+    ]
+
+    # --- Финансы: крупный баланс в <h2><mark> + детали в <blockquote>
+    fin_title = "Moliya" if uz else ("Finance" if en else "Финансы")
+    blocks.append(f"<h3>{pe.WALLET} {fin_title}</h3>")
+    blocks.append(f"<h2><mark><b>{fin.fmt_money(snap.wallet)} {h(cur)}</b></mark></h2>")
+
+    fin_lines = [f"💳 <b>{fin.fmt_money(b['card'])}</b>  ·  💵 <b>{fin.fmt_money(b['cash'])}</b>"]
+    today_parts = []
+    if snap.today_expense:
+        today_parts.append(f"{pe.EXPENSE} <b>{fin.fmt_money(snap.today_expense)}</b>")
+    if snap.today_income:
+        today_parts.append(f"{pe.INCOME} <b>{fin.fmt_money(snap.today_income)}</b>")
+    today_lbl = "Bugun" if uz else ("Today" if en else "Сегодня")
+    quiet_lbl = "hali yo'q" if uz else ("quiet" if en else "тихо")
+    fin_lines.append(f"{today_lbl}: " + (" · ".join(today_parts) if today_parts else f"<i>{quiet_lbl}</i>"))
+
+    if month:
+        change = month.expense_change_pct()
+        change_text = f" ({'▲' if change > 0 else '▼'}{abs(change):.0f}%)" if change is not None else ""
+        top_part = f" · {cats.label(month.by_category[0][0], lang)} {fin.fmt_money(month.by_category[0][1])}" if month.by_category else ""
+        month_lbl = "Oy" if uz else ("Month" if en else "Месяц")
+        fin_lines.append(f"{month_lbl}: {pe.EXPENSE} <b>{fin.fmt_money(month.expense)}</b>{change_text}{top_part}")
+
+    if recurring:
+        remaining, _pending = fin.recurring_remaining(recurring, today)
+        if remaining > 0:
+            pay_lbl = "To'lovlar" if uz else ("Bills" if en else "Платежи")
+            free_lbl = "Erkin" if uz else ("Free" if en else "Свободно")
+            fin_lines.append(f"🔁 {pay_lbl}: {fin.fmt_money(remaining)} · {free_lbl}: <b>{fin.fmt_money(snap.wallet - remaining)}</b>")
+
+    if limits and month:
+        for st in fin.budget_statuses(month, limits)[:4]:
+            flag = "🚫" if st.ratio >= 1 else "⚠️" if st.ratio >= 0.8 else "🎯"
+            fin_lines.append(f"{flag} {cats.label(st.category, lang)}: {fin.fmt_money(st.spent)} / {fin.fmt_money(st.limit)} · <b>{ui.pct(st.ratio)}</b>")
+
+    debt_parts = []
+    if b["lent"]:
+        debt_parts.append(f"🤝 {'Menga' if uz else ('Owed to me' if en else 'Мне')}: <b>{fin.fmt_money(b['lent'])}</b>")
+    if b["debt"]:
+        debt_parts.append(f"📌 {'Qarzim' if uz else ('My debt' if en else 'Долг')}: <b>{fin.fmt_money(b['debt'])}</b>")
+    if debt_parts:
+        fin_lines.append("  ·  ".join(debt_parts))
+
+    fin_tag = "<blockquote expandable>" if len(fin_lines) > 5 else "<blockquote>"
+    blocks.append(fin_tag + "<br>".join(fin_lines) + "</blockquote>")
+
+    # --- Питание: крупная строка калорий + прогресс в <blockquote>
+    nut_title = "Oziqlanish" if uz else ("Nutrition" if en else "Питание")
+    blocks.append(f"<h3>{pe.NUTRITION} {nut_title}</h3>")
+    totals = nutri.totals(logs)
+    eaten = float(totals["calories"])
+    target = float((nutrition_profile or {}).get("daily_calories") or 0.0)
+    if target > 0:
+        ratio = eaten / target
+        left = max(0.0, target - eaten)
+        kcal_lbl = "kkal" if uz else ("kcal" if en else "ккал")
+        left_lbl = "Qoldi" if uz else ("Left" if en else "Осталось")
+        meals_lbl = "qabul" if uz else ("meals" if en else "приёмов")
+        blocks.append(f"<h2><b>{int(eaten)}</b> / {int(target)} {kcal_lbl} · <b>{ui.pct(ratio)}</b></h2>")
+        nut_lines = [
+            f"{fin.bar(ratio, 10)}  ·  {left_lbl}: <b>{int(left)}</b> · {int(totals['meals'])} {meals_lbl}",
+        ]
+        if logs:
+            nut_lines.append("<i>" + " · ".join(h(str(r.get("meal_desc") or "")[:24]) for r in logs[:4]) + "</i>")
+        blocks.append("<blockquote>" + "<br>".join(nut_lines) + "</blockquote>")
+    else:
+        empty_nut = (
+            "Profil sozlanmagan — «Oziqlanish» bo'limini oching" if uz else
+            ("Profile not configured — open Nutrition" if en else "Профиль не настроен — открой раздел «Питание»")
+        )
+        blocks.append(f"<blockquote><i>{empty_nut}</i></blockquote>")
+
+    # --- Цели и дела (только если есть)
+    assist_lines: list[str] = []
+    for g in goals[:3]:
+        kind = str(g.get("kind") or "save")
+        g_target = float(g.get("target_amount") or 0)
+        saved = float(g.get("saved_amount") or 0)
+        icon = {"save": "🎯", "spend_cap": "💸", "weight": "⚖️", "habit": "🔁", "custom": "🏁"}.get(kind, "🎯")
+        if kind == "save":
+            ratio = min(1.0, saved / g_target) if g_target > 0 else 0.0
+            assist_lines.append(f"{icon} <b>{h(g.get('title'))}</b>: {fin.bar(ratio, 8)} <b>{ui.pct(ratio)}</b> ({fin.fmt_money(saved)} / {fin.fmt_money(g_target)})")
+        elif kind == "custom":
+            ratio = min(1.0, saved / 100)
+            assist_lines.append(f"{icon} <b>{h(g.get('title'))}</b>: {fin.bar(ratio, 8)} <b>{ui.pct(ratio)}</b>")
+        elif kind == "weight":
+            assist_lines.append(f"{icon} <b>{h(g.get('title'))}</b> → {g_target:g} {'kg' if uz else ('kg' if en else 'кг')}")
+        elif kind == "habit":
+            assist_lines.append(f"{icon} <b>{h(g.get('title'))}</b> · {int(g_target)}×/{'hafta' if uz else ('wk' if en else 'нед')}")
+        else:
+            assist_lines.append(f"{icon} <b>{h(g.get('title'))}</b> · ≤ {fin.fmt_money(g_target)}/{'oy' if uz else ('mo' if en else 'мес')}")
+
+    picked, hidden = tasks_mod.dashboard_pick(tasks, today)
+    if picked:
+        for t_ in picked:
+            td = tasks_mod.task_date(t_)
+            flag = "⚠️" if td and td < today else "📝" if td == today else "•"
+            when = tasks_mod.when_label(t_, today, lang)
+            text_part = f"<b>{h(t_.get('text'))}</b>" if td and td <= today else h(t_.get("text"))
+            assist_lines.append(f"{flag} {text_part}" + (f" · <i>{h(when)}</i>" if when else ""))
+        if hidden:
+            more_lbl = "Vazifalar" if uz else ("Tasks" if en else "Задачи")
+            assist_lines.append(f"<i>… +{hidden} → {more_lbl}</i>")
+
+    if assist_lines:
+        assist_title = "Maqsad va ishlar" if uz else ("Goals & tasks" if en else "Цели и дела")
+        blocks.append(f"<h3>🎯 {assist_title}</h3>")
+        a_tag = "<blockquote expandable>" if len(assist_lines) > 6 else "<blockquote>"
+        blocks.append(a_tag + "<br>".join(assist_lines) + "</blockquote>")
+
+    if notice:
+        blocks.append("<hr/>")
+        blocks.append(_notice_to_rich(notice))
+    else:
+        blocks.append("<hr/>")
+
+    hint = (
+        "Yozing yoki ovozli yuboring — o'zim kiritaman · /clear chatni tozalash" if uz else
+        ("Type or send voice — I'll log it · /clear clean chat" if en else
+         "Пиши или говори голосом — запишу сам · /clear очистить чат")
+    )
+    blocks.append(f"<footer>{hint}</footer>")
+    raw = "\n".join(blocks)
+    return pe.premiumize(raw) or raw
+
+
+async def build_dashboard(profile: Profile) -> str:
+    """Один экран: финансы + питание. Все выборки — параллельно."""
+    return _render_dashboard_classic(profile, await _gather_dashboard(profile))
+
+
+async def build_dashboard_rich(profile: Profile, *, notice: str | None = None) -> str:
+    """Главный экран FLOW в стиле Rich Article (без фото, крупные акценты)."""
+    return _render_dashboard_rich(profile, await _gather_dashboard(profile), notice=notice)
+
+
+async def build_dashboard_pair(profile: Profile, *, notice: str | None = None) -> tuple[str, str]:
+    """→ (rich_html, classic_html) за один запрос в БД."""
+    data = await _gather_dashboard(profile)
+    return (
+        _render_dashboard_rich(profile, data, notice=notice),
+        _render_dashboard_classic(profile, data, notice=notice),
+    )
 
 
 def _assistant_card(goals: list[dict], tasks: list[dict], today: date, lang: str) -> str | None:
@@ -144,32 +351,40 @@ def _assistant_card(goals: list[dict], tasks: list[dict], today: date, lang: str
 async def render_dashboard(
     target: Message | CallbackQuery, state: FSMContext, profile: Profile, *, notice: str | None = None, undo: bool = False
 ) -> None:
-    """Главный экран после записи из чата: дашборд + короткая заметка «✅ Записано…»."""
+    """Главный экран после записи из чата: Rich-дашборд (без фото) + короткая заметка «✅ Записано…»."""
     await state.clear()
     try:
-        text = await build_dashboard(profile)
+        rich_html, classic_text = await build_dashboard_pair(profile, notice=notice)
     except Exception:
         logger.exception("build_dashboard failed")
-        text = profile.tr("Не удалось загрузить данные. Попробуй ещё раз.", "Ma'lumot yuklanmadi. Qayta urining.")
-    if notice:
-        text += f"\n\n{notice}"
+        err = profile.tr("Не удалось загрузить данные. Попробуй ещё раз.", "Ma'lumot yuklanmadi. Qayta urining.")
+        rich_html = f"<p>{h(err)}</p>"
+        classic_text = err
     kb = main_menu_keyboard(profile.lang, undo=undo, owner=access.is_owner(profile.telegram_id))
     if isinstance(target, CallbackQuery):
-        if target.message is not None:
-            await screen_mod.drop_chart(target.bot, target.message.chat.id)
-        await safe_edit(target, text, kb)
+        if target.message is None:
+            return
+        chat_id = target.message.chat.id
+        await screen_mod.drop_chart(target.bot, chat_id)
+        await screen_mod.show_rich_screen(
+            target.bot, chat_id, rich_html, kb, fallback_text=classic_text, message_id=target.message.message_id
+        )
     else:
-        await screen_mod.show_screen(target.bot, target.chat.id, text, kb)
+        await screen_mod.show_rich_screen(target.bot, target.chat.id, rich_html, kb, fallback_text=classic_text)
 
 
 async def send_main_menu(message: Message, profile: Profile, *, force_new: bool = False) -> None:
     try:
-        text = await build_dashboard(profile)
+        rich_html, classic_text = await build_dashboard_pair(profile)
     except Exception:
         logger.exception("build_dashboard failed")
-        text = profile.tr("Бот запущен. Нажми /menu для главного меню.", "Bot ishga tushdi. Asosiy menyu: /menu")
-    await screen_mod.show_screen(message.bot, message.chat.id, text, main_menu_keyboard(profile.lang, owner=access.is_owner(profile.telegram_id)),
-                                 force_new=force_new)
+        err = profile.tr("Бот запущен. Нажми /menu для главного меню.", "Bot ishga tushdi. Asosiy menyu: /menu")
+        rich_html = f"<p>{h(err)}</p>"
+        classic_text = err
+    kb = main_menu_keyboard(profile.lang, owner=access.is_owner(profile.telegram_id))
+    await screen_mod.show_rich_screen(
+        message.bot, message.chat.id, rich_html, kb, fallback_text=classic_text, force_new=force_new
+    )
 
 
 MENU_WORDS = {"menu", "меню", "menyu", "start", "главная", "bosh sahifa"}
@@ -263,16 +478,7 @@ async def cb_menu_clean(callback: CallbackQuery, state: FSMContext) -> None:
 async def cb_menu_open(callback: CallbackQuery, state: FSMContext) -> None:
     await answer_now(callback)
     profile = await get_profile(callback.from_user)
-    await state.clear()
-    if callback.message is None:
-        return
-    await screen_mod.drop_chart(callback.bot, callback.message.chat.id)
-    try:
-        text = await build_dashboard(profile)
-    except Exception:
-        logger.exception("build_dashboard failed")
-        text = profile.tr("Не удалось загрузить данные. Попробуй ещё раз.", "Ma'lumot yuklanmadi. Qayta urining.")
-    await safe_edit(callback, text, main_menu_keyboard(profile.lang, owner=access.is_owner(profile.telegram_id)))
+    await render_dashboard(callback, state, profile)
 
 
 @router.callback_query(F.data == "menu:language")
@@ -293,6 +499,4 @@ async def cb_set_language(callback: CallbackQuery, state: FSMContext) -> None:
     set_profile_lang(callback.from_user.id, lang)
     profile = await get_profile(callback.from_user)
     profile.lang = lang
-    await state.clear()
-    text = await build_dashboard(profile)
-    await safe_edit(callback, text, main_menu_keyboard(lang, owner=access.is_owner(profile.telegram_id)))
+    await render_dashboard(callback, state, profile)

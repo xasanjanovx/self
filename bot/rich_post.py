@@ -12,6 +12,7 @@ import httpx
 from aiogram import Bot
 from aiogram.types import InlineKeyboardMarkup
 
+from . import emoji as pe
 from . import image_gen
 from . import vacancy as vac
 from .ai import VacancyData
@@ -41,53 +42,59 @@ def format_vacancy_rich_html(
     data: VacancyData,
     *,
     has_banner: bool = True,
+    premium: bool = True,
     footer_url: str = "https://t.me/ishdasiz",
 ) -> str:
     """Rich HTML (Bot API 10.2) для поста вакансии:
       • встроенное фото сверху (tg://photo?id=banner)
-      • крупный заголовок <h1>
+      • крупный заголовок <h1> с премиум-эмодзи из vacancy._EMOJI_META
       • подсвеченная зарплата <mark> + ключевые поля
       • структурированные секции <h3> + <ul><li> (без обрезки на 1024 знака!)
       • кликабельные телефоны <a href="tel:..."> и @telegram
       • разделитель <hr/> и мелкий дисклеймер/подпись в <footer>
     """
+    def _em(name: str) -> str:
+        return vac._emoji(name, premium)
+
+    comp_icon = pe.e("💼", pe.ID_VACANCY) if premium else "💼"
+
     blocks: list[str] = []
     if has_banner:
         blocks.append('<img src="tg://photo?id=banner"/>')
 
-    blocks.append(f"<h1>{_h(data.headline or 'Xodim kerak')}</h1>")
+    blocks.append(f"<h1>{_em('top')} {_h(data.headline or 'Xodim kerak')}</h1>")
 
     if data.intro:
-        blocks.append(f"<p><i>{_h(data.intro)}</i></p>")
+        blocks.append(f"<p>{_em('intro')} <i>{_h(data.intro)}</i></p>")
 
     # Ключевые факты: зарплата подсвечена <mark>, регион/компания/адрес/график — компактным блоком
     meta_lines: list[str] = []
     if data.salary:
-        meta_lines.append(f"💰 <b>Oylik maosh:</b> <mark><b>{_h(data.salary)}</b></mark>")
+        meta_lines.append(f"{_em('salary')} <b>Oylik maosh:</b> <mark><b>{_h(data.salary)}</b></mark>")
     if data.company:
-        meta_lines.append(f"🏢 <b>Kompaniya:</b> <b>{_h(data.company)}</b>")
+        meta_lines.append(f"{comp_icon} <b>Kompaniya:</b> <b>{_h(data.company)}</b>")
     region_tag = (data.region_tag or vac.VACANCY_DEFAULT_REGION_TAG).upper()
-    loc_line = f"📍 <b>Hudud:</b> {_h(region_tag)}"
+    loc_line = f"{_em('location')} <b>Hudud:</b> <b>{_h(region_tag)}</b>"
     if data.address:
         loc_line += f" — {_h(data.address)}"
     meta_lines.append(loc_line)
     if data.schedule:
-        meta_lines.append(f"🕔 <b>Ish vaqti:</b> {_h(data.schedule)}")
+        meta_lines.append(f"{_em('schedule')} <b>Ish vaqti:</b> {_h(data.schedule)}")
     if meta_lines:
         blocks.append("<blockquote>" + "<br>".join(meta_lines) + "</blockquote>")
 
-    def _add_list(title: str, items: list[str]) -> None:
+    def _add_list(icon_html: str, title: str, items: list[str]) -> None:
         clean = [str(it).strip() for it in items if str(it or "").strip()]
         if not clean:
             return
         li = "".join(f"<li>{_h(it)}</li>" for it in clean)
-        blocks.append(f"<h3>{_h(title)}</h3>\n<ul>{li}</ul>")
+        blocks.append(f"<h3>{icon_html} {_h(title)}</h3>\n<ul>{li}</ul>")
 
-    _add_list("⚠️ Talablar", data.requirements)
-    _add_list("📌 Vazifalar", data.duties)
-    _add_list("✅ Qulayliklar", data.benefits)
+    _add_list(_em("requirements"), "Talablar", data.requirements)
+    _add_list(_em("duties"), "Vazifalar", data.duties)
+    _add_list(_em("benefits"), "Qulayliklar", data.benefits)
     for sec in data.extra_sections:
-        _add_list(f"🔹 {sec.title.rstrip(':')}", sec.items)
+        _add_list(_em("extra"), sec.title.rstrip(":"), sec.items)
 
     # Контакты
     contact_lines: list[str] = []
@@ -97,22 +104,22 @@ def format_vacancy_rich_html(
             href = _tel_href(raw_p)
             phone_links.append(f'<a href="tel:{_h(href)}"><b>{_h(raw_p)}</b></a>')
         if phone_links:
-            contact_lines.append("📞 <b>Telefon:</b> " + "  ·  ".join(phone_links))
+            contact_lines.append(f"{_em('phone')} <b>Telefon:</b> " + "  ·  ".join(phone_links))
     if data.telegram:
         tg_handle = data.telegram if data.telegram.startswith("@") else f"@{data.telegram}"
-        contact_lines.append(f"✈️ <b>Telegram:</b> {_h(tg_handle)}")
+        contact_lines.append(f"{_em('telegram')} <b>Telegram:</b> {_h(tg_handle)}")
     if contact_lines:
         blocks.append("<h3>Aloqa</h3>\n<p>" + "<br>".join(contact_lines) + "</p>")
 
     blocks.append("<hr/>")
     disclaimer = (
-        "❗️E'lonlardagi ma'lumotlar uchun kanal ma'muriyati javobgar emas. "
+        "E'lonlardagi ma'lumotlar uchun kanal ma'muriyati javobgar emas. "
         "Shaxsiy ma'lumotlaringizni bermang, ish beruvchi pul so'rasa — adminni ogohlantiring. Ogoh bo'ling!"
     )
     safe_url = html.escape(footer_url or "https://t.me/ishdasiz", quote=True)
     blocks.append(
-        f'<footer>{_h(disclaimer)}<br><br>'
-        f'➡️ <a href="{safe_url}"><b>ISHDASIZ</b></a> — Tez va oson ish toping!</footer>'
+        f'<footer>{_em("duties")} {_h(disclaimer)}<br><br>'
+        f'{_em("footer")} <a href="{safe_url}"><b>ISHDASIZ</b></a> — <b>Tez va oson ish toping!</b></footer>'
     )
     return "\n".join(blocks)
 
@@ -193,6 +200,34 @@ async def send_rich_message(
     return dict(data.get("result") or {})
 
 
+async def edit_rich_message(
+    bot_token: str,
+    chat_id: int | str,
+    message_id: int,
+    html_body: str,
+    *,
+    reply_markup: InlineKeyboardMarkup | dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Редактировать существующее сообщение (обычное или Rich) на месте в Rich Message (Bot API 10.2)."""
+    url = f"https://api.telegram.org/bot{bot_token}/editMessageText"
+    payload: dict[str, Any] = {
+        "chat_id": chat_id,
+        "message_id": int(message_id),
+        "rich_message": {"html": html_body},
+    }
+    dumped_kb = _dump_markup(reply_markup)
+    if dumped_kb:
+        payload["reply_markup"] = dumped_kb
+    resp = await _http().post(url, json=payload)
+    data = resp.json()
+    if not data.get("ok"):
+        raise RuntimeError(
+            f"editMessageText(rich) failed ({data.get('error_code', resp.status_code)}): "
+            f"{data.get('description', resp.text[:200])}"
+        )
+    return dict(data.get("result") or {})
+
+
 async def send_rich_vacancy(
     bot: Bot,
     chat_id: int | str,
@@ -200,14 +235,15 @@ async def send_rich_vacancy(
     *,
     image: bytes | str | None = None,
     reply_markup: InlineKeyboardMarkup | None = None,
+    premium: bool = True,
     footer_url: str = "https://t.me/ishdasiz",
 ) -> tuple[list[int], str | None, int]:
     """Опубликовать вакансию как Rich-статью (Bot API 10.2) → (ids, file_id, post_id)."""
-    html_body = format_vacancy_rich_html(data, has_banner=image is not None, footer_url=footer_url)
+    html_body = format_vacancy_rich_html(data, has_banner=image is not None, premium=premium, footer_url=footer_url)
     msg = await send_rich_message(bot.token, chat_id, html_body, image=image, reply_markup=reply_markup)
     mid = int(msg.get("message_id") or 0)
     fid = _extract_photo_file_id(msg) or (image if isinstance(image, str) else None)
     return ([mid] if mid else []), fid, mid
 
 
-__all__ = ["format_vacancy_rich_html", "send_rich_message", "send_rich_vacancy"]
+__all__ = ["format_vacancy_rich_html", "send_rich_message", "edit_rich_message", "send_rich_vacancy"]

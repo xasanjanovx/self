@@ -270,6 +270,73 @@ async def show_screen(
     return msg.message_id
 
 
+async def show_rich_screen(
+    bot: Bot,
+    chat_id: int,
+    rich_html: str,
+    reply_markup: Any | None = None,
+    *,
+    fallback_text: str = "",
+    force_new: bool = False,
+    message_id: int | None = None,
+) -> int:
+    """Render the main screen as a Telegram Rich Message (Bot API 10.2, без фото):
+    edits the live screen in place via `editMessageText(rich_message=...)` when possible,
+    otherwise replaces it via `sendRichMessage`. Falls back cleanly to classic `show_screen`
+    for mock/test bots or if Telegram rejects the Rich payload."""
+    token = getattr(bot, "token", None)
+    if not isinstance(token, str) or ":" not in token:
+        return await show_screen(bot, chat_id, fallback_text or rich_html, reply_markup, force_new=force_new)
+
+    from aiogram.types import InlineKeyboardMarkup
+    from . import emoji as pe
+    from . import i18n
+    from . import rich_post
+
+    await clear_ephemerals(bot, chat_id)
+
+    body = i18n.strip_keep(rich_html)
+    body = pe.premiumize(body) or body
+
+    # Сохраняем перевод кнопок для английского интерфейса (как делает PremiumBot._localize)
+    kb = reply_markup
+    if i18n.lang_of(chat_id) == "en" and isinstance(reply_markup, InlineKeyboardMarkup):
+        try:
+            kb = reply_markup.model_copy(deep=True)
+            buttons = [b for row in kb.inline_keyboard for b in row]
+            translated = await i18n.translate_many([b.text for b in buttons])
+            for btn, tr_text in zip(buttons, translated):
+                if tr_text and tr_text != btn.text:
+                    btn.text = tr_text[:64]
+        except Exception:
+            kb = reply_markup
+
+    old = message_id or await _get_screen(chat_id)
+    if old and not force_new:
+        try:
+            await rich_post.edit_rich_message(token, chat_id, old, body, reply_markup=kb)
+            _set_screen(chat_id, old)
+            return old
+        except Exception as exc:
+            if "message is not modified" in str(exc).lower():
+                _set_screen(chat_id, old)
+                return old
+            await _safe_delete(bot, chat_id, old)
+    elif old and force_new:
+        await _safe_delete(bot, chat_id, old)
+
+    try:
+        res = await rich_post.send_rich_message(token, chat_id, body, reply_markup=kb)
+        mid = int(res.get("message_id") or 0)
+        if mid:
+            _set_screen(chat_id, mid)
+            return mid
+    except Exception:
+        logger.warning("show_rich_screen failed — falling back to classic show_screen", exc_info=True)
+
+    return await show_screen(bot, chat_id, fallback_text or rich_html, reply_markup, force_new=True)
+
+
 async def send_ephemeral(
     bot: Bot,
     chat_id: int,

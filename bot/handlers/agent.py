@@ -696,15 +696,9 @@ async def cb_undo(callback: CallbackQuery, state: FSMContext) -> None:
         history.append({"role": "user", "parts": [{"text": "(нажал «Отменить»: последнее действие откачено)"}]})
         history.append({"role": "model", "parts": [{"text": "Понял, откатил."}]})
         save_history(uid, history)
-    from ..keyboards import main_menu_keyboard
-    from .menu import build_dashboard
+    from .menu import render_dashboard
 
-    await state.clear()
-    if callback.message is not None:
-        await screen_mod.drop_chart(callback.bot, callback.message.chat.id)
-    from .. import access
-
-    await safe_edit(callback, await build_dashboard(profile), main_menu_keyboard(profile.lang, owner=access.is_owner(profile.telegram_id)))
+    await render_dashboard(callback, state, profile)
 
 
 __all__ = ["router", "looks_like_command", "handle_command", "run_agent", "render_reply", "trim_history", "system_prompt", "AgentResult"]

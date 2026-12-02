@@ -213,27 +213,27 @@ async def show_home(profile: Profile, notice: str | None = None, *, undo: bool =
     try:
         from aiogram.types import InlineKeyboardMarkup
 
+        from . import access
         from . import screen as screen_mod
         from .context import bot_instance
-        from .handlers.menu import build_dashboard
+        from .handlers.menu import build_dashboard_pair
         from .keyboards import _btn, main_menu_keyboard
 
-        text = await build_dashboard(profile)
-        if notice:
-            text += f"\n\n{notice}"
-        from . import access
-
+        rich_html, classic_text = await build_dashboard_pair(profile, notice=notice)
         kb = main_menu_keyboard(profile.lang, undo=undo, owner=access.is_owner(profile.telegram_id))
         if helper_button and caller.helper_id:
             # открыть профиль аккаунта Джарвиса → «Добавить в контакты» (без номера телефона)
             button = _btn("👤 " + profile.tr("Аккаунт JES", "JES akkaunti"), url=f"tg://user?id={caller.helper_id}")
             try:
-                await screen_mod.show_screen(bot_instance(), profile.telegram_id, text,
-                                             InlineKeyboardMarkup(inline_keyboard=[[button], *kb.inline_keyboard]))
+                await screen_mod.show_rich_screen(
+                    bot_instance(), profile.telegram_id, rich_html,
+                    InlineKeyboardMarkup(inline_keyboard=[[button], *kb.inline_keyboard]),
+                    fallback_text=classic_text,
+                )
                 return
             except Exception:
                 logger.info("helper button rejected by Telegram — показываю без неё")
-        await screen_mod.show_screen(bot_instance(), profile.telegram_id, text, kb)
+        await screen_mod.show_rich_screen(bot_instance(), profile.telegram_id, rich_html, kb, fallback_text=classic_text)
     except Exception:
         logger.debug("call home screen failed", exc_info=True)
 
