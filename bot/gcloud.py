@@ -33,9 +33,18 @@ VERTEX_BASE = "https://aiplatform.googleapis.com/v1/publishers/google/models"
 LIVE_LOCATION = os.getenv("VERTEX_LIVE_LOCATION") or "us-central1"
 LIVE_URL = "wss://{loc}-aiplatform.googleapis.com/ws/google.cloud.aiplatform.v1.LlmBidiService/BidiGenerateContent"
 TRIAL_DAYS = 90
-TRIAL_USD = 300.0
+TRIAL_USD = float(os.getenv("GCP_BONUS_USD") or 300.0)
+DEPOSIT_USD = float(os.getenv("GCP_DEPOSIT_USD") or 30.0)
 VERTEX_DAILY_LIMIT_USD = 3.0      # на кредитах можно больше: живой голос весь день (на балансе AI Studio — $0.5)
 KEY_PAUSE_S = 600
+
+
+class CloudBudgetGuardError(RuntimeError):
+    """Защита $30: AI-запрос к Vertex остановлен до отправки, чтобы не тратить пополненный депозит."""
+
+    def __init__(self, reason: str) -> None:
+        super().__init__(reason)
+        self.reason = reason
 # имена моделей в Vertex, если отличаются от AI Studio. 29.09: озвучки 3.8 Flash-Lite TTS в Vertex нет ни в одном регионе —
 # он послушал пять образцов и выбрал 3.1 Flash TTS (первый звук 0.57 с)
 VERTEX_MODELS: dict[str, str] = {"gemini-3.8-flash-lite-tts": "gemini-3.1-flash-tts-preview"}
@@ -87,12 +96,92 @@ def _today() -> date:
     return datetime.now(timezone(timedelta(hours=5))).date()
 
 
+def trial_start() -> date | None:
+    st = _load()
+    for raw in (st.get("trial_start"), os.getenv("GCP_BONUS_START_DATE")):
+        if raw:
+            try:
+                return date.fromisoformat(str(raw).strip()[:10])
+            except ValueError:
+                continue
+    return None
+
+
 def trial_until() -> date:
     st = _load()
-    try:
-        return date.fromisoformat(str(st["trial_until"]))
-    except (KeyError, ValueError):
-        return date(2026, 9, 29) + timedelta(days=TRIAL_DAYS)  # он получил кредит 29.09
+    for raw in (st.get("trial_until"), os.getenv("GCP_BONUS_EXPIRES_AT")):
+        if raw:
+            try:
+                return date.fromisoformat(str(raw).strip()[:10])
+            except ValueError:
+                continue
+    start = trial_start()
+    if start is not None:
+        return start + timedelta(days=TRIAL_DAYS)
+    return date(2026, 9, 29) + timedelta(days=TRIAL_DAYS)  # он получил кредит 29.09
+
+
+def set_trial_dates(*, expires_at: date, start_date: date | None = None) -> None:
+    st = _load()
+    st["trial_until"] = expires_at.isoformat()
+    if start_date is not None:
+        st["trial_start"] = start_date.isoformat()
+    # Сбрасываем старые алерты по сроку, чтобы отсчёт заработал для новой даты
+    alerts = st.get("billing_alerts")
+    if isinstance(alerts, dict):
+        st["billing_alerts"] = {k: v for k, v in alerts.items() if not str(k).startswith("expiry_")}
+    _save()
+
+
+def deposit_guard_enabled() -> bool:
+    """Тумблер «Защита $30»: при ВКЛ бот ставит Vertex AI на паузу, как только бонус исчерпан/истёк или пошли траты с $30."""
+    return bool(_load().get("deposit_guard", False))
+
+
+def set_deposit_guard(on: bool) -> bool:
+    st = _load()
+    st["deposit_guard"] = bool(on)
+    _save()
+    return bool(on)
+
+
+def billing_alerts_enabled() -> bool:
+    return bool(_load().get("billing_alerts_enabled", True))
+
+
+def set_billing_alerts(on: bool) -> bool:
+    st = _load()
+    st["billing_alerts_enabled"] = bool(on)
+    _save()
+    return bool(on)
+
+
+def billing_alert_state() -> dict[str, str]:
+    raw = _load().get("billing_alerts")
+    return {str(k): str(v) for k, v in raw.items()} if isinstance(raw, dict) else {}
+
+
+def save_billing_alert_state(state: dict[str, str]) -> None:
+    st = _load()
+    st["billing_alerts"] = {str(k): str(v) for k, v in state.items()}
+    _save()
+
+
+def guard_block_reason() -> str | None:
+    """Быстрая проверка перед вызовом Vertex AI: нужно ли поставить запрос на паузу ради защиты $30."""
+    if not deposit_guard_enabled():
+        return None
+    from . import billing, gcp_billing
+
+    snap = billing.gcp_full_status(bq_data=gcp_billing.cached())
+    if not snap["guard_triggered"]:
+        return None
+    dep = snap["deposit"]
+    if dep["started"]:
+        return f"началось списание с $30 (потрачено ${dep['used_usd']:.2f})"
+    if snap["bonus"]["expired"]:
+        return f"срок 3-месячного бонуса истёк ({snap['bonus']['expires_at']})"
+    return "бонусные кредиты ($300) исчерпаны"
 
 
 def chosen() -> str:
@@ -271,7 +360,8 @@ def status() -> dict[str, Any]:
     return {"chosen": chosen(), "active": active(), "ai_studio_allowed": studio_allowed(), "has_key": bool(vertex_key()),
             "trial_until": trial_until().isoformat(),
             "days_left": (trial_until() - _today()).days, "error": st.get("error"), "error_at": st.get("error_at"),
-            "limit": daily_limit(), "bad_models": sorted(_bad_models)}
+            "limit": daily_limit(), "bad_models": sorted(_bad_models),
+            "deposit_guard": deposit_guard_enabled(), "billing_alerts_enabled": billing_alerts_enabled()}
 
 
 def reset_cache() -> None:
@@ -283,4 +373,6 @@ def reset_cache() -> None:
 
 
 __all__ = ["active", "use_vertex", "url", "headers", "set_provider", "failed", "ok", "status", "daily_limit", "chosen", "studio_allowed",
-           "ensure_project"]
+           "ensure_project", "CloudBudgetGuardError", "DEPOSIT_USD", "TRIAL_USD", "TRIAL_DAYS", "trial_start", "trial_until",
+           "set_trial_dates", "deposit_guard_enabled", "set_deposit_guard", "billing_alerts_enabled", "set_billing_alerts",
+           "billing_alert_state", "save_billing_alert_state", "guard_block_reason"]

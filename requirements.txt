@@ -12,3 +12,5 @@ numpy>=1.26
 edge-tts==7.2.8
 # логотип на картинках вакансий, bot/image_gen.py
 Pillow>=10
+# подпись JWT сервисного аккаунта Google Cloud BigQuery, bot/gcp_billing.py
+rsa>=4.9

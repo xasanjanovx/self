@@ -102,6 +102,11 @@ def load_settings() -> Settings:
                 continue
             os.environ.setdefault(key, value)
     load_dotenv(override=False)
+    # Локальный алиас GOOGLE_CLOUD_API_KEY / gemini_cloud_api -> VERTEX_API_KEY (если VERTEX_API_KEY не задан)
+    if not os.getenv("VERTEX_API_KEY"):
+        cloud_alias = (os.getenv("GOOGLE_CLOUD_API_KEY") or os.getenv("gemini_cloud_api") or "").strip()
+        if cloud_alias:
+            os.environ["VERTEX_API_KEY"] = cloud_alias
     return Settings(
         telegram_bot_token=_required("TELEGRAM_BOT_TOKEN"),
         supabase_url=_required("SUPABASE_URL"),

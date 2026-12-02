@@ -251,13 +251,16 @@ def main_menu_keyboard(lang: str = "ru", *, undo: bool = False, owner: bool = Fa
                 _btn(t(lang, "menu_settings"), "menu:settings", style="danger", icon=_pe.ID_SETTINGS),  # 27.09: красная — синий и зелёный уже заняты
                 _btn(t(lang, "menu_analytics"), "menu:dashboard", style="success", icon=_pe.ID_ANALYTICS),
             ],
-        ] + ([[_btn("📣 " + ("Vakansiyalar" if lang == "uz" else "Вакансии"), "menu:vacancy", style="primary")]] if owner else [])
+        ] + ([[
+            _btn("📣 " + ("Vakansiyalar" if lang == "uz" else "Вакансии"), "menu:vacancy", style="primary"),
+            _btn("☁️ Google Cloud", "cloud:open", style="primary"),
+        ]] if owner else [])
     )
 
 
 def settings_keyboard(lang: str = "ru", *, owner: bool = False) -> InlineKeyboardMarkup:
     """Главный экран настроек — только разделы бота. Всё про JES (голос, будильник, звонки) —
-    отдельно, в кнопке «JES» главного меню. «Пользователи» — только владельцу."""
+    отдельно, в кнопке «JES» главного меню. «Пользователи» и «Google Cloud» — только владельцу."""
     uz = lang == "uz"
     rows = [
         [_btn("🔔 " + ("Bildirishnomalar" if uz else "Уведомления"), "settings:notify", style="primary"),
@@ -266,6 +269,7 @@ def settings_keyboard(lang: str = "ru", *, owner: bool = False) -> InlineKeyboar
     ]
     if owner:
         rows[1].append(_btn("👥 " + ("Foydalanuvchilar" if uz else "Пользователи"), "members:open", style="primary"))
+        rows.append([_btn("☁️ Google Cloud", "cloud:open", style="primary")])
     rows.append([_back(lang)])
     return InlineKeyboardMarkup(inline_keyboard=rows)
 
@@ -421,8 +425,11 @@ def jarvis_settings_keyboard(lang: str, *, voice: str, call_lang: str, voice_mod
     rows.append([_btn("🔊 " + ("Ovozni eshitish" if uz else "Послушать голос"), "jarvis:sample")])
     rows.append([pick("🇺🇿 O'zbekcha", "jarvis:lang:uz", call_lang == "uz"), pick("🇷🇺 Русский", "jarvis:lang:ru", call_lang == "ru"),
                  pick("🇬🇧 English", "jarvis:lang:en", call_lang == "en")])
-    if owner:  # 29.09: токены по моделям — только владельцу
-        rows.append([_btn("📊 " + ("Tokenlar" if uz else "Токены по моделям"), "jarvis:tokens:today")])
+    if owner:  # 29.09: токены по моделям и баланс Google Cloud — только владельцу
+        rows.append([
+            _btn("📊 " + ("Tokenlar" if uz else "Токены по моделям"), "jarvis:tokens:today"),
+            _btn("☁️ Google Cloud", "cloud:open", style="primary"),
+        ])
     if gai is not None:  # 29.09, только владельцу: через что работает Gemini — его баланс AI Studio или кредит Vertex ($300 / 90 дней)
         if gai == "vertex" and not gcloud.studio_allowed():   # 09.10: AI Studio отключён — переключать не на что, кнопки «AI Studio» нет
             rows.append([pick("☁️ Vertex AI", "jarvis:gai:vertex", True)])
@@ -441,6 +448,57 @@ def tokens_keyboard(lang: str, period: str) -> InlineKeyboardMarkup:
     row = [_btn(label + (" ✓" if key == period else ""), f"jarvis:tokens:{key}", style="primary" if key == period else None)
            for key, label in names]
     return InlineKeyboardMarkup(inline_keyboard=[row, [_back(lang, "settings:jarvis")]])
+
+
+def cloud_panel_keyboard(lang: str = "ru", *, guard_enabled: bool = False, alerts_enabled: bool = True) -> InlineKeyboardMarkup:
+    uz = lang == "uz"
+    guard_label = (
+        ("🛡️ $30 himoya: YOQILGAN" if uz else "🛡️ Защита $30: ВКЛ")
+        if guard_enabled
+        else ("🛡️ $30 himoya: O'CHIQ" if uz else "🛡️ Защита $30: ВЫКЛ")
+    )
+    alerts_label = (
+        ("🔔 Alertlar: YOQILGAN" if uz else "🔔 Алерты: ВКЛ")
+        if alerts_enabled
+        else ("🔕 Alertlar: O'CHIQ" if uz else "🔕 Алерты: ВЫКЛ")
+    )
+    return InlineKeyboardMarkup(
+        inline_keyboard=[
+            [
+                _btn("🔄 " + ("Hozir tekshirish" if uz else "Проверить сейчас"), "cloud:refresh", style="primary"),
+                _btn("📊 " + ("Tafsilotlar" if uz else "Детали"), "cloud:details"),
+            ],
+            [
+                _btn("📅 " + ("Bonus muddati" if uz else "Срок бонуса"), "cloud:set_expiry"),
+                _btn("🎚️ " + ("GCP tekshiruvi" if uz else "Сверка с GCP"), "cloud:calibrate"),
+            ],
+            [
+                _btn(guard_label, "cloud:guard", style="success" if guard_enabled else None),
+                _btn(alerts_label, "cloud:alerts"),
+            ],
+            [_back(lang)],
+        ]
+    )
+
+
+def cloud_details_keyboard(lang: str = "ru") -> InlineKeyboardMarkup:
+    uz = lang == "uz"
+    return InlineKeyboardMarkup(
+        inline_keyboard=[
+            [_btn("🔄 " + ("Hozir tekshirish" if uz else "Проверить сейчас"), "cloud:refresh", style="primary")],
+            [_btn("⬅️ " + ("Cloud balansiga" if uz else "К балансу Cloud"), "cloud:open"), _back(lang)],
+        ]
+    )
+
+
+def cloud_alert_keyboard(lang: str = "ru") -> InlineKeyboardMarkup:
+    uz = lang == "uz"
+    return InlineKeyboardMarkup(
+        inline_keyboard=[
+            [_btn("☁️ " + ("/cloud ni ochish" if uz else "Открыть /cloud"), "cloud:open", style="primary")],
+            [_btn("🛡️ " + ("$30 himoyasini yoqish" if uz else "Переключить защиту $30"), "cloud:guard", style="danger")],
+        ]
+    )
 
 
 def back_to_menu_keyboard(lang: str = "ru") -> InlineKeyboardMarkup:

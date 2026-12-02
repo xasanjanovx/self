@@ -351,32 +351,56 @@ async def _ai_tokens(ctx: ToolContext, a: dict[str, Any]) -> dict[str, Any]:
 # ------------------------------------------------------------------ баланс Gemini, Google Cloud и версия
 GCLOUD_RULES = (
     "Вопрос «сколько потратили на API / на ИИ» → назови ТОЛЬКО расход API за нужный период (spend.spent_usd), одной фразой, без оговорок. "
-    "Вопрос про баланс/остаток/расход Google Cloud → google_ai.credit.credit_left_usd (и откуда число — basis); если есть google_cloud_billing — берёшь оттуда. "
-    "Другие расходы Google Cloud (other_cloud_usd, сейчас $30) — это НЕ API: не упоминай их, пока он не спросил про облако целиком, "
-    "и никогда не говори, что они «за API» или «за Vertex». Не знаешь точной цифры — скажи, что это оценка, и откуда она.")
+    "Вопрос про баланс/остаток/срок Google Cloud → называй ОБА баланса из google_ai.credit: "
+    "1) бонусные кредиты ($300 на 3 месяца): bonus.left_usd из bonus.total_usd и срок до bonus.expires_at (осталось bonus.days_left дн.); "
+    "2) пополненный депозит ($30): deposit.left_usd из deposit.total_usd и начали ли они тратиться (deposit.started, если да — сколько и с какого сервиса/даты, "
+    "если нет — прогноз deposit.estimated_start_date). "
+    "Никогда не смешивай $30 депозит с расходом API и не вычитай его из $300 бонуса. "
+    "Если подключён google_cloud_billing (BigQuery) — опирайся на него; иначе честно скажи, что это оценка/сверка (basis).")
 
 
 async def _gcloud_numbers() -> dict[str, Any]:
-    """Кредит Google Cloud: оценка бота (+ он сам назвал) и, если настроен экспорт биллинга в BigQuery, точные цифры оттуда."""
+    """Оба баланса Google Cloud ($300 бонус + $30 депозит), срок 3 мес, старт списания $30 и BigQuery-свод."""
     import asyncio
 
     from . import billing, gcp_billing
 
-    mine = billing.gcp_credit()
-    out: dict[str, Any] = {**mine}
     try:
         auto = await asyncio.wait_for(gcp_billing.fetch(), timeout=8)
     except Exception:
         auto = None
+    bq_err = str(auto.get("error")) if isinstance(auto, dict) and auto.get("error") else None
+    full = billing.gcp_full_status(bq_data=auto, bq_error=bq_err)
+    out: dict[str, Any] = {
+        "credit_total_usd": full["bonus"]["total_usd"],
+        "credit_used_usd": full["bonus"]["used_usd"],
+        "credit_left_usd": full["bonus"]["left_usd"],
+        "expires_at": full["bonus"]["expires_at"],
+        "days_left": full["bonus"]["days_left"],
+        "expired": full["bonus"]["expired"],
+        "deposit_total_usd": full["deposit"]["total_usd"],
+        "deposit_used_usd": full["deposit"]["used_usd"],
+        "deposit_left_usd": full["deposit"]["left_usd"],
+        "deposit_started": full["deposit"]["started"],
+        "deposit_first_charge": full["deposit"]["first_charge"],
+        "deposit_estimated_start": full["deposit"]["estimated_start_date"],
+        "limiting_factor": full["deposit"]["limiting_factor"],
+        "other_cloud_usd": full["other_cloud_usd"],
+        "api_spent_usd": full["spend"]["bot_vertex_total_usd"],
+        "api_today_usd": full["spend"]["bot_vertex_today_usd"],
+        "daily_burn_usd": full["spend"]["daily_burn_usd"],
+        "guard_enabled": full["guard_enabled"],
+        "guard_triggered": full["guard_triggered"],
+        "bonus": full["bonus"],
+        "deposit": full["deposit"],
+        "basis": full["basis"],
+    }
     if auto and not auto.get("error"):
         out["google_cloud_billing"] = auto
-        out["credit_left_usd"] = round(min(float(auto["credit"]["left_usd"]), float(mine["credit_left_usd"])), 2)
-        out["basis"] = (f"биллинг Google (данные с {auto.get('export_since')}); расход до этой даты в нём не виден, поэтому берём меньшее из "
-                        "биллинга и оценки бота")
-    elif auto and auto.get("error"):
-        out["google_cloud_billing_error"] = auto["error"]
+    elif bq_err:
+        out["google_cloud_billing_error"] = bq_err
     elif not gcp_billing.configured():
-        out["google_cloud_billing"] = "не подключён (экспорт биллинга Google в BigQuery не настроен) — цифры по счёту бота и по его словам"
+        out["google_cloud_billing"] = "не подключён (экспорт биллинга Google в BigQuery не настроен) — цифры по счёту бота и сверке"
     return out
 
 
@@ -455,9 +479,9 @@ async def _set_ai_balance(ctx: ToolContext, a: dict[str, Any]) -> dict[str, Any]
 
 @tool(
     "gcloud_billing",
-    "GOOGLE CLOUD: баланс (остаток кредита $300) и расход — на API (Gemini/Vertex) и на другие сервисы облака; точные цифры из биллинга "
-    "Google, если он подключён, иначе оценка по счёту бота и по его словам. «Какой баланс на Google Cloud?», «сколько осталось кредита?», "
-    "«сколько мы потратили на Google Cloud?». Вопрос только про API — отвечай цифрой API, другие расходы облака не упоминай.",
+    "GOOGLE CLOUD: ОБА баланса — бонусные кредиты ($300 на 3 месяца + дата окончания и сколько дней осталось) и пополненный депозит ($30 + "
+    "начали ли они тратиться и когда начнут по прогнозу), точные цифры из биллинга Google (BigQuery), если подключён, и статус защиты $30. "
+    "«Какой баланс на Google Cloud?», «сколько осталось кредита?», «когда сгорят 300 долларов?», «начались ли тратиться 30 долларов?».",
 )
 async def _gcloud_billing(ctx: ToolContext, a: dict[str, Any]) -> dict[str, Any]:
     numbers = await _gcloud_numbers()
@@ -472,14 +496,40 @@ def billing_api_today() -> float:
 
 @tool(
     "set_gcloud_info",
-    "Он сам назвал про Google Cloud: остаток кредита («на Google Cloud осталось 270 долларов») — credit_left_usd; или сумму, которая ушла НЕ на "
-    "API («30 долларов — это другие сервисы, не API») — other_usd. Суммы в долларах США.",
-    {"credit_left_usd": P("NUMBER", "фактический остаток кредита, $"), "other_usd": P("NUMBER", "расход Google Cloud не на API, $")},
+    "Обновить данные Google Cloud со слов владельца: остаток бонусных кредитов $300 (credit_left_usd), остаток пополнения $30 (deposit_left_usd), "
+    "дата окончания 3-месячного бонуса (expires_at, YYYY-MM-DD), включить/выключить защиту $30 (guard_enabled) или прочие расходы (other_usd).",
+    {
+        "credit_left_usd": P("NUMBER", "фактический остаток бонусных кредитов ($300), $"),
+        "deposit_left_usd": P("NUMBER", "фактический остаток пополненного депозита ($30), $"),
+        "expires_at": P("STRING", "дата окончания 3-месячного бонуса (YYYY-MM-DD)"),
+        "guard_enabled": P("BOOLEAN", "включить/выключить защиту $30 (пауза Vertex AI при трате $30)"),
+        "other_usd": P("NUMBER", "прочие расходы Google Cloud не на API, $"),
+    },
 )
 async def _set_gcloud_info(ctx: ToolContext, a: dict[str, Any]) -> dict[str, Any]:
-    from . import billing
+    from datetime import date
 
-    left, other = _num(a.get("credit_left_usd")), _num(a.get("other_usd"))
-    if left is None and other is None:
-        return {"error": "назови сумму: остаток кредита или расход не на API"}
-    return {"ok": True, "credit": billing.set_gcp(other_usd=other, credit_left_usd=left)}
+    from . import billing, gcloud
+
+    left = _num(a.get("credit_left_usd"))
+    dep_left = _num(a.get("deposit_left_usd"))
+    other = _num(a.get("other_usd"))
+    exp_raw = _str(a.get("expires_at"))
+    guard = a.get("guard_enabled")
+
+    changed = False
+    if exp_raw:
+        try:
+            gcloud.set_trial_dates(expires_at=date.fromisoformat(exp_raw[:10]))
+            changed = True
+        except ValueError:
+            return {"error": "неверная дата expires_at, нужен формат YYYY-MM-DD"}
+    if isinstance(guard, bool):
+        gcloud.set_deposit_guard(guard)
+        changed = True
+    if left is not None or dep_left is not None or other is not None:
+        billing.set_gcp(other_usd=other, credit_left_usd=left, deposit_left_usd=dep_left)
+        changed = True
+    if not changed:
+        return {"error": "укажи хотя бы один параметр: credit_left_usd, deposit_left_usd, expires_at, guard_enabled или other_usd"}
+    return {"ok": True, "credit": billing.gcp_credit()}

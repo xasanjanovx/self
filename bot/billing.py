@@ -15,12 +15,13 @@ from __future__ import annotations
 
 import asyncio
 import contextvars
+import html
 import json
 import logging
 import os
 import time
 from dataclasses import dataclass, field
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
@@ -551,50 +552,466 @@ def vertex_spent() -> dict[str, float]:
             "total": round(sum(float(v.get("vertex_usd") or 0) for v in days.values()), 2)}
 
 
-# 02.10 его слова: «30 долларов на Google Cloud — это расход НЕ на API» (другие сервисы облака). Кредит $300 тратится на всё,
-# что списывает Google Cloud, поэтому остаток кредита = $300 − эти $30 − API через Vertex. JES путал и называл $30 расходом на API.
-GCP_OTHER_USD_DEFAULT = float(os.getenv("GCP_OTHER_USD") or 30.0)
+# Прочие расходы Google Cloud (если явно указаны через GCP_OTHER_USD или set_gcp).
+# По умолчанию 0 — $30 пользователя учитываются отдельно как пополненный депозит (deposit), а не вычитаются из $300 бонуса.
+GCP_OTHER_USD_DEFAULT = float(os.getenv("GCP_OTHER_USD") or 0.0)
+_PAID_EPS = 0.0001
 
 
 def gcp_info() -> dict[str, Any]:
-    """Что он сам сказал про Google Cloud: other_usd — расход НЕ на API; credit_left_usd (+credit_left_at) — названный остаток."""
+    """Сохранённые пользователем данные Google Cloud: бонус ($300), депозит ($30), сверка остатков и дата."""
     return dict(_load().get("gcp") or {})
 
 
-def set_gcp(other_usd: float | None = None, credit_left_usd: float | None = None, credit_total_usd: float | None = None) -> dict[str, Any]:
+def set_gcp(
+    other_usd: float | None = None,
+    credit_left_usd: float | None = None,
+    credit_total_usd: float | None = None,
+    deposit_left_usd: float | None = None,
+    deposit_total_usd: float | None = None,
+) -> dict[str, Any]:
+    from . import gcloud
+
     st = _load()
     gcp = st.setdefault("gcp", {})
     if other_usd is not None:
         gcp["other_usd"] = round(max(0.0, float(other_usd)), 2)
     if credit_total_usd is not None:
         gcp["credit_total_usd"] = round(max(0.0, float(credit_total_usd)), 2)
+    if deposit_total_usd is not None:
+        gcp["deposit_total_usd"] = round(max(0.0, float(deposit_total_usd)), 2)
     if credit_left_usd is not None:
-        gcp["credit_left_usd"] = round(max(0.0, float(credit_left_usd)), 2)
+        val = round(max(0.0, float(credit_left_usd)), 2)
+        gcp["credit_left_usd"] = val
         gcp["credit_left_at"] = _today()
+        gcp["snapshot_at"] = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        gcp["snapshot_vertex_total"] = round(vertex_spent()["total"], 4)
+        cur_total = float(gcp.get("credit_total_usd") or gcloud.TRIAL_USD)
+        if val > cur_total:
+            gcp["credit_total_usd"] = val
+    if deposit_left_usd is not None:
+        val = round(max(0.0, float(deposit_left_usd)), 2)
+        gcp["deposit_left_usd"] = val
+        gcp["deposit_left_at"] = _today()
+        gcp["snapshot_at"] = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        gcp["snapshot_vertex_total"] = round(vertex_spent()["total"], 4)
+        cur_dep_total = float(gcp.get("deposit_total_usd") or gcloud.DEPOSIT_USD)
+        if val > cur_dep_total:
+            gcp["deposit_total_usd"] = val
+        # Если перекалибровали депозит обратно в полный — перевзводим алерты по депозиту
+        if val >= float(gcp.get("deposit_total_usd") or gcloud.DEPOSIT_USD) - _PAID_EPS:
+            alerts = gcloud.billing_alert_state()
+            cleaned = {k: v for k, v in alerts.items() if not k.startswith("paid_")}
+            if cleaned != alerts:
+                gcloud.save_billing_alert_state(cleaned)
     _save_now()
     return gcp_credit()
 
 
-def gcp_credit() -> dict[str, Any]:
-    """Кредит Google Cloud: сколько всего, сколько ушло на API (Vertex — по счёту бота) и на другое, сколько осталось и откуда это число."""
-    from . import gcloud
-
-    gcp = gcp_info()
-    total = float(gcp.get("credit_total_usd") or gcloud.TRIAL_USD)
-    other = float(gcp.get("other_usd") if gcp.get("other_usd") is not None else GCP_OTHER_USD_DEFAULT)
+def _vertex_period_totals(ref_today: date) -> dict[str, float]:
     days = _load().get("days") or {}
-    spent = vertex_spent()
-    out: dict[str, Any] = {"credit_total_usd": total, "other_cloud_usd": other, "api_spent_usd": spent["total"], "api_today_usd": spent["today"]}
-    if gcp.get("credit_left_usd") is not None and gcp.get("credit_left_at"):
-        since = str(gcp["credit_left_at"])
-        api_after = sum(float(v.get("vertex_usd") or 0) for k, v in days.items() if k > since)
-        out["credit_left_usd"] = round(float(gcp["credit_left_usd"]) - api_after, 2)
-        out["basis"] = f"остаток, который он назвал {since}, минус API после этой даты"
+    today_iso = ref_today.isoformat()
+    week_since = (ref_today - timedelta(days=6)).isoformat()
+    month_since = (ref_today - timedelta(days=29)).isoformat()
+    today_v = float((days.get(today_iso) or {}).get("vertex_usd") or 0.0)
+    week_v = sum(float(v.get("vertex_usd") or 0.0) for k, v in days.items() if k >= week_since)
+    month_v = sum(float(v.get("vertex_usd") or 0.0) for k, v in days.items() if k >= month_since)
+    total_v = sum(float(v.get("vertex_usd") or 0.0) for v in days.values())
+    active_30d = sum(1 for k, v in days.items() if k >= month_since and float(v.get("vertex_usd") or 0.0) > 0)
+    return {
+        "today": round(today_v, 4),
+        "week": round(week_v, 4),
+        "month": round(month_v, 4),
+        "total": round(total_v, 4),
+        "active_days_30d": active_30d,
+    }
+
+
+def gcp_full_status(
+    *,
+    bq_data: dict[str, Any] | None = None,
+    bq_configured: bool | None = None,
+    bq_error: str | None = None,
+    today: date | None = None,
+) -> dict[str, Any]:
+    """Полная сводка Google Cloud: оба баланса ($300 бонус + $30 депозит), срок действия,
+    момент и прогноз начала траты $30, темп расхода и состояние тумблера «Защита $30»."""
+    from . import gcloud, gcp_billing
+
+    ref_today = today or gcloud._today()
+    gcp = gcp_info()
+    v = _vertex_period_totals(ref_today)
+    days = _load().get("days") or {}
+
+    bonus_total = float(gcp.get("credit_total_usd") or gcloud.TRIAL_USD)
+    deposit_total = float(gcp.get("deposit_total_usd") or gcloud.DEPOSIT_USD)
+    other = float(gcp.get("other_usd") if gcp.get("other_usd") is not None else GCP_OTHER_USD_DEFAULT)
+
+    expires_at = gcloud.trial_until()
+    start_date = gcloud.trial_start()
+    days_left = (expires_at - ref_today).days
+    expired = days_left < 0
+
+    is_bq_configured = gcp_billing.configured() if bq_configured is None else bool(bq_configured)
+    valid_bq = bq_data if isinstance(bq_data, dict) and not bq_data.get("error") else None
+    err_bq = bq_error or (str(bq_data.get("error")) if isinstance(bq_data, dict) and bq_data.get("error") else None)
+
+    has_snapshot = gcp.get("credit_left_usd") is not None or gcp.get("deposit_left_usd") is not None
+    # Решаем, какой источник свежее: BigQuery или ручная сверка пользователя
+    snap_at = str(gcp.get("snapshot_at") or gcp.get("credit_left_at") or "")
+    bq_export_at = str((valid_bq or {}).get("last_export_at") or (valid_bq or {}).get("as_of") or "")
+    bq_charged = float((valid_bq or {}).get("charged_usd") or 0.0) if valid_bq else 0.0
+    prefer_snapshot = bool(
+        has_snapshot
+        and (
+            valid_bq is None
+            or (snap_at and bq_export_at and snap_at > bq_export_at and bq_charged <= _PAID_EPS)
+        )
+    )
+
+    paid_reason: str | None = None
+    first_charge: dict[str, Any] | None = None
+    services: list[dict[str, Any]] = []
+    export_since: str | None = None
+
+    if valid_bq and not prefer_snapshot:
+        source = "bigquery_hybrid"
+        export_since = valid_bq.get("export_since")
+        services = list(valid_bq.get("services") or [])
+        bq_promo_used = max(0.0, float((valid_bq.get("credit") or {}).get("used_usd") or 0.0))
+        bq_paid_used = max(0.0, float(valid_bq.get("charged_usd") or 0.0))
+        # Если в боте были свежие траты Vertex сегодня, которые ещё не дошли до BigQuery
+        bq_today_api = float((valid_bq.get("today") or {}).get("api_usd") or 0.0)
+        live_delta = max(0.0, v["today"] - bq_today_api)
+
+        base_bonus_left = max(0.0, bonus_total - bq_promo_used)
+        if expired or base_bonus_left <= _PAID_EPS or bq_paid_used > _PAID_EPS:
+            delta_bonus, delta_paid = 0.0, live_delta
+        else:
+            delta_bonus = min(base_bonus_left, live_delta)
+            delta_paid = max(0.0, live_delta - delta_bonus)
+
+        bonus_used = min(bonus_total, bq_promo_used + delta_bonus)
+        bonus_left = max(0.0, bonus_total - bonus_used)
+        deposit_used = bq_paid_used + delta_paid
+        deposit_left = max(0.0, deposit_total - deposit_used)
+
+        dep_bq = valid_bq.get("deposit") or {}
+        if bq_paid_used > _PAID_EPS:
+            paid_reason = "bigquery_net_charge"
+            first_charge = dep_bq.get("first_charge")
+        elif delta_paid > _PAID_EPS:
+            paid_reason = "bonus_expired" if expired else "bonus_exhausted"
+
+        bq_today_total = float((valid_bq.get("today") or {}).get("api_usd") or 0.0) + float((valid_bq.get("today") or {}).get("other_usd") or 0.0)
+        bq_week_total = float((valid_bq.get("week") or {}).get("api_usd") or 0.0) + float((valid_bq.get("week") or {}).get("other_usd") or 0.0)
+        bq_30d_total = float((valid_bq.get("last_30d") or valid_bq.get("month") or {}).get("api_usd") or 0.0) + float((valid_bq.get("last_30d") or valid_bq.get("month") or {}).get("other_usd") or 0.0)
+        today_usd = max(bq_today_total, v["today"])
+        week_usd = max(bq_week_total, v["week"])
+        month_usd = max(bq_30d_total, v["month"])
+        basis = f"BigQuery (экспорт с {export_since or '—'}) + живой счёт бота"
+    elif has_snapshot:
+        source = "snapshot_live"
+        snap_bonus = float(gcp.get("credit_left_usd") if gcp.get("credit_left_usd") is not None else max(0.0, bonus_total - v["total"]))
+        snap_deposit = float(gcp.get("deposit_left_usd") if gcp.get("deposit_left_usd") is not None else deposit_total)
+        if gcp.get("snapshot_vertex_total") is not None:
+            api_after = max(0.0, v["total"] - float(gcp["snapshot_vertex_total"]))
+        else:
+            since_day = str(gcp.get("credit_left_at") or gcp.get("deposit_left_at") or "")
+            api_after = sum(float(row.get("vertex_usd") or 0.0) for k, row in days.items() if k > since_day)
+
+        base_paid_used = max(0.0, deposit_total - snap_deposit)
+        if expired or snap_bonus <= _PAID_EPS or base_paid_used > _PAID_EPS:
+            delta_bonus, delta_paid = 0.0, api_after
+        else:
+            delta_bonus = min(snap_bonus, api_after)
+            delta_paid = max(0.0, api_after - delta_bonus)
+
+        bonus_left = max(0.0, snap_bonus - delta_bonus)
+        bonus_used = max(0.0, bonus_total - bonus_left)
+        deposit_used = base_paid_used + delta_paid
+        deposit_left = max(0.0, deposit_total - deposit_used)
+
+        if base_paid_used > _PAID_EPS:
+            paid_reason = "manual_snapshot"
+        elif delta_paid > _PAID_EPS:
+            paid_reason = "bonus_expired" if expired else "bonus_exhausted"
+
+        today_usd, week_usd, month_usd = v["today"], v["week"], v["month"]
+        basis = f"сверка от {gcp.get('credit_left_at') or gcp.get('deposit_left_at') or '—'} минус новые запросы Vertex"
     else:
-        out["credit_left_usd"] = round(total - other - spent["total"], 2)
-        out["basis"] = (f"оценка: ${total:g} кредита минус ${other:g} других расходов Google Cloud минус API через Vertex по счёту бота "
-                        "(точнее — из биллинга Google или по его слову)")
-    return out
+        source = "live_only"
+        total_used_live = max(0.0, v["total"] + other)
+        if expired:
+            bonus_used = 0.0
+            bonus_left = bonus_total
+            deposit_used = total_used_live
+            deposit_left = max(0.0, deposit_total - deposit_used)
+        else:
+            bonus_used = min(bonus_total, total_used_live)
+            bonus_left = max(0.0, bonus_total - bonus_used)
+            deposit_used = max(0.0, total_used_live - bonus_total)
+            deposit_left = max(0.0, deposit_total - deposit_used)
+
+        if deposit_used > _PAID_EPS:
+            paid_reason = "bonus_expired" if expired else "bonus_exhausted"
+
+        today_usd, week_usd, month_usd = v["today"], v["week"], v["month"]
+        basis = "живой подсчёт токенов Vertex в боте (для 100% точности по всему GCP сделай сверку или подключи BigQuery)"
+
+    deposit_started = deposit_used > _PAID_EPS
+    bonus_pct = round(min(100.0, max(0.0, (bonus_used / bonus_total * 100.0) if bonus_total > 0 else 100.0)), 1)
+    deposit_pct = round(min(100.0, max(0.0, (deposit_used / deposit_total * 100.0) if deposit_total > 0 else 0.0)), 1)
+
+    # Темп расхода и прогноз старта траты $30
+    if week_usd > 0:
+        daily_burn = week_usd / 7.0
+    elif month_usd > 0:
+        daily_burn = month_usd / max(1, min(30, int(v["active_days_30d"] or 30)))
+    else:
+        daily_burn = today_usd
+
+    projected_zero: date | None = None
+    if not expired and bonus_left > _PAID_EPS and daily_burn > 0.0001:
+        projected_zero = ref_today + timedelta(days=min(3650, int(round(bonus_left / daily_burn))))
+
+    estimated_paid_start: date | None = None
+    limiting_factor: str | None = None
+    if deposit_started:
+        limiting_factor = "already_started"
+        estimated_paid_start = ref_today
+    elif expired:
+        limiting_factor = "expiry_date"
+        estimated_paid_start = expires_at
+    elif bonus_left <= _PAID_EPS:
+        limiting_factor = "credit_exhaustion"
+        estimated_paid_start = ref_today
+    else:
+        candidates: list[tuple[date, str]] = [(expires_at + timedelta(days=1), "expiry_date")]
+        if projected_zero is not None:
+            candidates.append((projected_zero, "credit_exhaustion"))
+        candidates.sort(key=lambda item: item[0])
+        estimated_paid_start, limiting_factor = candidates[0]
+
+    guard_enabled = gcloud.deposit_guard_enabled()
+    guard_triggered = bool(guard_enabled and (deposit_started or expired or bonus_left <= _PAID_EPS))
+
+    return {
+        "source": source,
+        "basis": basis,
+        "bq_configured": is_bq_configured,
+        "bq_error": err_bq,
+        "export_since": export_since,
+        "last_export_at": bq_export_at or None,
+        "bonus": {
+            "total_usd": round(bonus_total, 2),
+            "used_usd": round(bonus_used, 2),
+            "left_usd": round(bonus_left, 2),
+            "used_pct": bonus_pct,
+            "start_date": start_date.isoformat() if start_date else None,
+            "expires_at": expires_at.isoformat(),
+            "days_left": days_left,
+            "expired": expired,
+            "projected_zero_date": projected_zero.isoformat() if projected_zero else None,
+        },
+        "deposit": {
+            "total_usd": round(deposit_total, 2),
+            "used_usd": round(deposit_used, 2),
+            "left_usd": round(deposit_left, 2),
+            "used_pct": deposit_pct,
+            "started": deposit_started,
+            "reason": paid_reason,
+            "first_charge": first_charge,
+            "estimated_start_date": estimated_paid_start.isoformat() if estimated_paid_start else None,
+            "limiting_factor": limiting_factor,
+        },
+        "spend": {
+            "today_usd": round(today_usd, 3),
+            "week_usd": round(week_usd, 2),
+            "month_usd": round(month_usd, 2),
+            "daily_burn_usd": round(daily_burn, 3),
+            "bot_vertex_today_usd": round(v["today"], 3),
+            "bot_vertex_total_usd": round(v["total"], 2),
+        },
+        "other_cloud_usd": round(other, 2),
+        "services": services,
+        "guard_enabled": guard_enabled,
+        "guard_triggered": guard_triggered,
+        "alerts_enabled": gcloud.billing_alerts_enabled(),
+    }
+
+
+def gcp_credit() -> dict[str, Any]:
+    """Компактная сводка Google Cloud (совместима с прежними вызовами + включает оба баланса: $300 бонус и $30 депозит)."""
+    full = gcp_full_status()
+    return {
+        "credit_total_usd": full["bonus"]["total_usd"],
+        "credit_used_usd": full["bonus"]["used_usd"],
+        "credit_left_usd": full["bonus"]["left_usd"],
+        "expires_at": full["bonus"]["expires_at"],
+        "days_left": full["bonus"]["days_left"],
+        "expired": full["bonus"]["expired"],
+        "deposit_total_usd": full["deposit"]["total_usd"],
+        "deposit_used_usd": full["deposit"]["used_usd"],
+        "deposit_left_usd": full["deposit"]["left_usd"],
+        "deposit_started": full["deposit"]["started"],
+        "deposit_estimated_start": full["deposit"]["estimated_start_date"],
+        "other_cloud_usd": full["other_cloud_usd"],
+        "api_spent_usd": full["spend"]["bot_vertex_total_usd"],
+        "api_today_usd": full["spend"]["bot_vertex_today_usd"],
+        "guard_enabled": full["guard_enabled"],
+        "guard_triggered": full["guard_triggered"],
+        "basis": full["basis"],
+    }
+
+
+def evaluate_gcp_alerts(
+    full_status: dict[str, Any],
+    sent_state: dict[str, str],
+    *,
+    now: datetime | None = None,
+) -> tuple[list[dict[str, str]], dict[str, str]]:
+    """Вычисляет новые (не отправленные ранее) Telegram-алерты по балансам и сроку Google Cloud."""
+    if not full_status.get("alerts_enabled", True):
+        return [], dict(sent_state)
+
+    now_iso = (now or datetime.now(timezone.utc)).astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    updated = dict(sent_state)
+    alerts: list[dict[str, str]] = []
+    bonus = full_status["bonus"]
+    dep = full_status["deposit"]
+
+    def _emit(key: str, severity: str, text_ru: str, text_uz: str) -> None:
+        if key in updated:
+            return
+        updated[key] = now_iso
+        alerts.append({"key": key, "severity": severity, "text_ru": text_ru, "text_uz": text_uz})
+
+    # 1. КРИТИЧНО: началось использование $30 депозита
+    if dep["started"]:
+        fc = dep.get("first_charge") or {}
+        detail_ru = ""
+        detail_uz = ""
+        if fc.get("service"):
+            svc = html.escape(str(fc["service"]))
+            sku = f" ({html.escape(str(fc['sku']))})" if fc.get("sku") else ""
+            when = f" · {str(fc.get('at') or fc.get('day') or '')[:16].replace('T', ' ')}"
+            detail_ru = f"\nИсточник: <b>{svc}</b>{sku}{when}"
+            detail_uz = f"\nManba: <b>{svc}</b>{sku}{when}"
+        guard_ru = (
+            "\n🛡️ <b>Защита $30 активна:</b> AI-запросы Vertex поставлены на паузу."
+            if full_status["guard_triggered"]
+            else "\n💡 Можно включить <b>Защиту $30</b> в /cloud, чтобы поставить AI на паузу."
+        )
+        guard_uz = (
+            "\n🛡️ <b>$30 himoyasi faol:</b> Vertex AI so'rovlari pauzada."
+            if full_status["guard_triggered"]
+            else "\n💡 AI ni pauzaga qo'yish uchun /cloud ichida <b>$30 himoyasini</b> yoqing."
+        )
+        _emit(
+            "paid_started",
+            "critical",
+            (
+                "🚨 <b>Google Cloud: началось списание с $30!</b>\n\n"
+                f"Потрачено с депозита: <b>${dep['used_usd']:.2f}</b> / ${dep['total_usd']:.2f}\n"
+                f"Остаток депозита: <b>${dep['left_usd']:.2f}</b>\n"
+                f"Остаток бонусов: <b>${bonus['left_usd']:.2f}</b>"
+                f"{detail_ru}{guard_ru}"
+            ),
+            (
+                "🚨 <b>Google Cloud: $30 depozitdan yechilish boshlandi!</b>\n\n"
+                f"Depozitdan sarflandi: <b>${dep['used_usd']:.2f}</b> / ${dep['total_usd']:.2f}\n"
+                f"Depozit qoldig'i: <b>${dep['left_usd']:.2f}</b>\n"
+                f"Bonus qoldig'i: <b>${bonus['left_usd']:.2f}</b>"
+                f"{detail_uz}{guard_uz}"
+            ),
+        )
+        for pct in (95, 80, 50, 25):
+            if dep["used_pct"] >= pct:
+                for lower in (25, 50, 80, 95):
+                    if lower < pct:
+                        updated.setdefault(f"paid_pct_{lower}", now_iso)
+                _emit(
+                    f"paid_pct_{pct}",
+                    "critical" if pct >= 80 else "warning",
+                    (
+                        f"⚠️ <b>Google Cloud: потрачено {pct}% от депозита (${dep['total_usd']:.0f})</b>\n"
+                        f"Осталось: <b>${dep['left_usd']:.2f}</b>. Открой /cloud."
+                    ),
+                    (
+                        f"⚠️ <b>Google Cloud: ${dep['total_usd']:.0f} depozitdan {pct}% sarflandi</b>\n"
+                        f"Qoldi: <b>${dep['left_usd']:.2f}</b>. /cloud ni oching."
+                    ),
+                )
+                break
+
+    # 2. Пороги расхода $300 бонуса
+    for pct in (100, 95, 90, 75, 50):
+        if bonus["used_pct"] >= pct:
+            for lower in (50, 75, 90, 95, 100):
+                if lower < pct:
+                    updated.setdefault(f"bonus_pct_{lower}", now_iso)
+            _emit(
+                f"bonus_pct_{pct}",
+                "critical" if pct >= 95 else "warning",
+                (
+                    f"☁️ <b>Google Cloud: израсходовано {pct}% бонусных кредитов (${bonus['total_usd']:.0f})</b>\n"
+                    f"Остаток бонуса: <b>${bonus['left_usd']:.2f}</b> · Депозит: <b>${dep['left_usd']:.2f}</b>\n"
+                    "Подробности в /cloud."
+                ),
+                (
+                    f"☁️ <b>Google Cloud: bonus kreditlarning (${bonus['total_usd']:.0f}) {pct}% sarflandi</b>\n"
+                    f"Bonus qoldig'i: <b>${bonus['left_usd']:.2f}</b> · Depozit: <b>${dep['left_usd']:.2f}</b>\n"
+                    "Tafsilotlar /cloud da."
+                ),
+            )
+            break
+
+    # 3. Обратный отсчёт 3-месячного срока действия бонуса
+    exp_iso = str(bonus["expires_at"])
+    exp_fmt = date.fromisoformat(exp_iso).strftime("%d.%m.%Y")
+    dleft = int(bonus["days_left"])
+    if dleft < 0:
+        _emit(
+            f"expiry_expired_{exp_iso}",
+            "critical",
+            (
+                f"⏰ <b>Google Cloud: срок 3-месячного бонуса истёк ({exp_fmt})!</b>\n"
+                f"Новые запросы начнут списываться с депозита <b>${dep['left_usd']:.2f}</b>. Проверь /cloud."
+            ),
+            (
+                f"⏰ <b>Google Cloud: 3 oylik bonus muddati tugadi ({exp_fmt})!</b>\n"
+                f"Yangi so'rovlar <b>${dep['left_usd']:.2f}</b> depozitdan yechiladi. /cloud ni tekshiring."
+            ),
+        )
+    else:
+        for threshold in (0, 1, 3, 7, 14, 30):
+            if dleft <= threshold:
+                for looser in (0, 1, 3, 7, 14, 30):
+                    if looser > threshold:
+                        updated.setdefault(f"expiry_{looser}d_{exp_iso}", now_iso)
+                if dleft == 0:
+                    ru_t = (
+                        f"⏰ <b>Google Cloud: бонус ${bonus['total_usd']:.0f} сгорает СЕГОДНЯ ({exp_fmt})!</b>\n"
+                        f"Остаток бонуса: <b>${bonus['left_usd']:.2f}</b> · С завтрашнего дня начнутся списания с <b>${dep['left_usd']:.2f}</b>."
+                    )
+                    uz_t = (
+                        f"⏰ <b>Google Cloud: ${bonus['total_usd']:.0f} bonus BUGUN tugaydi ({exp_fmt})!</b>\n"
+                        f"Bonus qoldig'i: <b>${bonus['left_usd']:.2f}</b> · Ertadan <b>${dep['left_usd']:.2f}</b> dan yechiladi."
+                    )
+                else:
+                    ru_t = (
+                        f"📅 <b>Google Cloud: до конца 3-месячного бонуса осталось {dleft} дн.</b> (до {exp_fmt})\n"
+                        f"Бонус: <b>${bonus['left_usd']:.2f}</b> / ${bonus['total_usd']:.0f} · Депозит: <b>${dep['left_usd']:.2f}</b>"
+                    )
+                    uz_t = (
+                        f"📅 <b>Google Cloud: 3 oylik bonus tugashiga {dleft} kun qoldi</b> ({exp_fmt} gacha)\n"
+                        f"Bonus: <b>${bonus['left_usd']:.2f}</b> / ${bonus['total_usd']:.0f} · Depozit: <b>${dep['left_usd']:.2f}</b>"
+                    )
+                _emit(f"expiry_{threshold}d_{exp_iso}", "critical" if threshold <= 3 else "warning", ru_t, uz_t)
+                break
+
+    return alerts, updated
 
 
 def over_limit() -> bool:
@@ -797,7 +1214,33 @@ def alert_text(s: dict[str, Any]) -> str:
 
 
 def voice_note() -> str:
-    """Строка в системный промпт разговора: мало денег — пусть JES скажет об этом сам (раз в 6 часов)."""
+    """Строка в системный промпт разговора: мало денег или началось списание с $30 — пусть JES скажет об этом сам (раз в 6 часов)."""
+    from . import gcloud, gcp_billing
+
+    # Сначала проверяем Google Cloud ($300 бонус + $30 депозит), если работаем через Vertex
+    if gcloud.active():
+        full = gcp_full_status(bq_data=gcp_billing.cached())
+        dep, bonus = full["deposit"], full["bonus"]
+        urgent_gcp = dep["started"] or bonus["expired"] or bonus["days_left"] <= 3 or bonus["left_usd"] <= 15.0
+        if urgent_gcp:
+            st = _load()
+            now = datetime.now(timezone.utc)
+            last = st["alerts"].get("voice_gcp")
+            if not last or now - datetime.fromisoformat(last) >= timedelta(hours=6):
+                st["alerts"]["voice_gcp"] = now.isoformat()
+                _schedule_save()
+                if dep["started"]:
+                    return (
+                        f"\nВАЖНО: на Google Cloud началось списание с его депозита $30 "
+                        f"(потрачено ${dep['used_usd']:.2f}, осталось ${dep['left_usd']:.2f}, бонус ${bonus['left_usd']:.2f}). "
+                        "Один раз за разговор коротко предупреди об этом и предложи проверить /cloud."
+                    )
+                return (
+                    f"\nВАЖНО: 3-месячный бонус Google Cloud ($300) скоро заканчивается "
+                    f"(осталось ${bonus['left_usd']:.2f}, срок до {bonus['expires_at']}, осталось {max(0, bonus['days_left'])} дн.), "
+                    f"после него начнут тратиться его $30. Один раз за разговор коротко предупреди об этом."
+                )
+
     s = status()
     if not (s.get("need_topup") or s.get("exhausted")):
         return ""
@@ -835,4 +1278,5 @@ def _notify(text: str) -> None:
 
 __all__ = ["record", "cost", "breakdown", "status", "set_balance", "exhausted", "is_billing_error", "rate_limited", "voice_note", "flush",
            "PRICES", "Meter", "start_session", "end_session", "live_allowed", "force_live", "live_forced", "set_user", "reset_user", "user_spent_today",
-           "user_over_limit", "clients_report", "clients_spent_today", "CLIENT_DAILY_LIMIT_USD", "record_free", "free_today"]
+           "user_over_limit", "clients_report", "clients_spent_today", "CLIENT_DAILY_LIMIT_USD", "record_free", "free_today",
+           "gcp_info", "set_gcp", "gcp_credit", "gcp_full_status", "evaluate_gcp_alerts"]

@@ -3,13 +3,14 @@ from __future__ import annotations
 
 from aiogram import Router
 
-from . import agent, analytics, assistant, bank, channel, daily, plan, finance, finance_extra, inbox, members, membership, menu, nutrition, screentime, settings, vacancy, vacancy_feed, vacancy_settings, wake
+from . import agent, analytics, assistant, bank, channel, cloud, daily, plan, finance, finance_extra, inbox, members, membership, menu, nutrition, screentime, settings, vacancy, vacancy_feed, vacancy_settings, wake
 
 
 def build_router() -> Router:
     root = Router(name="root")
     root.include_router(membership.router)  # 29.09: заблокировал бота — ничего не шлём
     root.include_router(menu.router)
+    root.include_router(cloud.router)  # /cloud — баланс Google Cloud ($300 бонус + $30 депозит, только владелец)
     root.include_router(nutrition.router)
     root.include_router(finance.router)
     root.include_router(finance_extra.router)

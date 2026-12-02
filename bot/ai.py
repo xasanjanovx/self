@@ -516,6 +516,8 @@ class AIService:
     async def _post_vertex(self, model: str, payload: dict[str, Any], *, attempts: int = 1) -> dict[str, Any] | None:
         """29.09: сначала Vertex AI (кредит Google Cloud, bot/gcloud.py). Не вышло — None, и запрос идёт в AI Studio
         (если он не закрыт — тогда вызывающий бросает ошибку). attempts > 1 — повторы на временных сбоях."""
+        if (reason := gcloud.guard_block_reason()):
+            raise gcloud.CloudBudgetGuardError(reason)
         for attempt in range(1, attempts + 1):
             try:
                 response = await self._client.post(gcloud.url(model, "generateContent"), json=payload, headers=gcloud.headers())
@@ -753,6 +755,8 @@ class AIService:
         routes: list[tuple[str, str, dict[str, str]]] = []
         studio = gcloud.studio_allowed()
         if gcloud.use_vertex(model):  # 29.09: кредит Google Cloud (Vertex AI) — первым
+            if (reason := gcloud.guard_block_reason()):
+                raise gcloud.CloudBudgetGuardError(reason)
             routes.append(("vertex", gcloud.url(model, "streamGenerateContent?alt=sse"), gcloud.headers()))
             if not studio:    # 09.10: AI Studio закрыт — запасной маршрут только повторный заход в Vertex
                 routes.append(("vertex", gcloud.url(model, "streamGenerateContent?alt=sse"), gcloud.headers()))

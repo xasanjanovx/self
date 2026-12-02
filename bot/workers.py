@@ -599,4 +599,57 @@ async def reminder_worker(bot: Bot) -> None:
         await asyncio.sleep(60)
 
 
-__all__ = ["report_worker", "brief_worker", "reminder_worker", "proactive_worker", "wake_worker", "vacancy_feed_worker", "vacancy_guard_worker"]
+async def cloud_billing_worker(bot: Bot) -> None:
+    """Фоновый контроль Google Cloud: $300 бонус (3 мес) + $30 депозит + срок.
+    Как только началось списание с $30 или подходит срок/порог бонуса — шлёт алерт владельцу."""
+    import os
+
+    from . import billing, gcloud, gcp_billing
+    from .keyboards import cloud_alert_keyboard
+
+    interval = max(300, int(os.getenv("GCP_BILLING_CHECK_SECONDS") or 1800))
+    logger.info("Cloud billing watchdog worker started (interval=%ds)", interval)
+    await asyncio.sleep(20)
+    while True:
+        try:
+            bq_data = None
+            bq_err = None
+            if gcp_billing.configured():
+                try:
+                    bq_data = await asyncio.wait_for(gcp_billing.fetch(force=True), timeout=20)
+                except Exception as exc:
+                    bq_err = str(exc)[:120]
+            full = billing.gcp_full_status(bq_data=bq_data, bq_error=bq_err)
+            prev_state = gcloud.billing_alert_state()
+            alerts, new_state = billing.evaluate_gcp_alerts(full, prev_state)
+            if new_state != prev_state:
+                gcloud.save_billing_alert_state(new_state)
+            if alerts:
+                for owner_id in sorted(settings.allowed_telegram_ids):
+                    if blocked.is_blocked(owner_id):
+                        continue
+                    try:
+                        profile = await profile_by_id(owner_id)
+                        lang = profile.lang
+                    except Exception:
+                        lang = "ru"
+                    kb = cloud_alert_keyboard(lang)
+                    for alert in alerts:
+                        text = alert["text_uz"] if lang == "uz" else alert["text_ru"]
+                        try:
+                            await bot.send_message(owner_id, text, reply_markup=kb)
+                        except TelegramForbiddenError:
+                            logger.info("cloud alert skipped: owner %s blocked bot", owner_id)
+                            break
+                        except TelegramRetryAfter as exc:
+                            await asyncio.sleep(float(exc.retry_after) + 1)
+                        except Exception:
+                            logger.exception("cloud alert send failed for %s", owner_id)
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            logger.exception("Cloud billing worker iteration failed")
+        await asyncio.sleep(interval)
+
+
+__all__ = ["report_worker", "brief_worker", "reminder_worker", "proactive_worker", "wake_worker", "vacancy_feed_worker", "vacancy_guard_worker", "cloud_billing_worker"]

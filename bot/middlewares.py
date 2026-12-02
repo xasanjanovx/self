@@ -262,6 +262,37 @@ async def global_error_handler(event: ErrorEvent) -> bool:
         logger.warning("Telegram bad request: %s", exc)
         return True
 
+    from . import gcloud
+
+    if isinstance(exc, gcloud.CloudBudgetGuardError):
+        logger.warning("Vertex AI call blocked by $30 deposit guard: %s", exc)
+        try:
+            from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
+
+            msg = getattr(update, "message", None)
+            cb = getattr(update, "callback_query", None)
+            target = msg.from_user if msg is not None else (cb.from_user if cb is not None else None)
+            lang_code = (getattr(target, "language_code", "") or "").lower() if target else ""
+            uz = lang_code.startswith("uz")
+            text = (
+                f"🛡️ <b>$30 himoyasi faol:</b> {exc.reason}.\nAI so'rovlari pauzada — balansni tekshirish yoki pauzani yechish uchun /cloud ni oching."
+                if uz
+                else f"🛡️ <b>Защита $30 активна:</b> {exc.reason}.\nAI-запросы поставлены на паузу — открой /cloud, чтобы проверить баланс или снять паузу."
+            )
+            kb = InlineKeyboardMarkup(
+                inline_keyboard=[[InlineKeyboardButton(text="☁️ /cloud", callback_data="cloud:open")]]
+            )
+            if msg is not None:
+                await msg.answer(text, reply_markup=kb)
+            elif cb is not None:
+                await cb.answer(
+                    "🛡️ $30 himoyasi: AI pauzada (/cloud)" if uz else "🛡️ Защита $30: AI на паузе (/cloud)",
+                    show_alert=True,
+                )
+        except Exception:
+            pass
+        return True
+
     logger.exception("Unhandled handler error", exc_info=exc)
     try:
         msg = getattr(update, "message", None)

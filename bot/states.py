@@ -27,3 +27,6 @@ class BotStates(StatesGroup):
     # джарвис
     waiting_alarm_time = State()
     waiting_brief_time = State()
+    # google cloud billing (/cloud)
+    waiting_cloud_expiry = State()
+    waiting_cloud_calibration = State()

@@ -540,6 +540,9 @@ class _Session:
         # 29.09: выбран Vertex AI (кредит Google Cloud) — сначала он; не вышло — как обычно, AI Studio
         from . import gcloud
 
+        if (reason := gcloud.guard_block_reason()):
+            raise gcloud.CloudBudgetGuardError(reason)
+
         if not gcloud.studio_allowed():
             # 09.10: AI Studio закрыт — живой голос только через Vertex; не вышло — ошибка (звонок/телефон сообщат о сбое), не тихий откат
             if not gcloud.vertex_key():

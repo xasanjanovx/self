@@ -582,17 +582,30 @@ def tokens_text(profile: Profile, period: str) -> str:
 
 
 def gcloud_lines(profile: Profile) -> list[str]:
-    """29.09: его $300 Google Cloud работают только через Vertex AI — что выбрано, сколько осталось, что не так."""
+    """Оба баланса Google Cloud ($300 бонус на 3 мес + $30 депозит), срок и статус защиты $30."""
+    from .. import gcp_billing
+
     s = gcloud.status()
-    used = billing.vertex_spent()
+    full = billing.gcp_full_status(bq_data=gcp_billing.cached())
+    bonus, dep = full["bonus"], full["deposit"]
     until = date.fromisoformat(s["trial_until"])
-    lines = [f"{'☁️' if s['chosen'] == 'vertex' else '🟦'} {profile.tr('Сейчас', 'Hozir')}: <b>"
-             + ("Vertex AI — " + profile.tr("кредит Google Cloud", "Google Cloud krediti") if s["chosen"] == "vertex"
-                else "AI Studio — " + profile.tr("ваш баланс", "sizning balansingiz")) + "</b>",
-             f"💳 Vertex: ${used['total']:.2f} {profile.tr('из', '/')} ${gcloud.TRIAL_USD:g} · {profile.tr('до', 'gacha')} {until:%d.%m.%Y}"
-             + f" ({max(0, s['days_left'])} {profile.tr('дн.', 'kun')})"]
+    dep_state = (
+        profile.tr("🚨 списывается!", "🚨 yechilmoqda!")
+        if dep["started"]
+        else profile.tr("✅ не тратится", "✅ ishlatilmayapti")
+    )
+    lines = [
+        f"{'☁️' if s['chosen'] == 'vertex' else '🟦'} {profile.tr('Сейчас', 'Hozir')}: <b>"
+        + ("Vertex AI — " + profile.tr("кредит Google Cloud", "Google Cloud krediti") if s["chosen"] == "vertex"
+           else "AI Studio — " + profile.tr("ваш баланс", "sizning balansingiz")) + "</b>",
+        f"🎁 {profile.tr('Бонус', 'Bonus')}: <b>${bonus['left_usd']:.2f}</b> / ${bonus['total_usd']:g} · {profile.tr('до', 'gacha')} {until:%d.%m.%Y}"
+        + f" ({max(0, s['days_left'])} {profile.tr('дн.', 'kun')})",
+        f"💵 {profile.tr('Депозит', 'Depozit')}: <b>${dep['left_usd']:.2f}</b> / ${dep['total_usd']:g} · {dep_state}",
+    ]
     if s["chosen"] == "vertex":
         lines.append(f"📈 {profile.tr('Лимит в день', 'Kunlik limit')}: ${s['limit']:g} · {profile.tr('сегодня', 'bugun')} ${billing.spent_today():.2f}")
+    if full["guard_enabled"]:
+        lines.append("🛡️ " + profile.tr("Защита $30 включена", "$30 himoyasi yoqilgan"))
     if not s["ai_studio_allowed"]:
         lines.append("🚫 " + profile.tr("AI Studio отключён — всё только через Vertex", "AI Studio o‘chirilgan — hammasi faqat Vertex orqali"))
     if s.get("error"):

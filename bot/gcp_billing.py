@@ -30,21 +30,28 @@ CACHE_S = 1800
 # услуги Google Cloud, которые считаем «API» (Gemini и озвучка/распознавание); всё остальное — «другое»
 API_SERVICE = re.compile(r"vertex|generative language|gemini|ai platform|speech", re.IGNORECASE)
 _TABLE = re.compile(r"^[\w.\-]+$")
+_PAID_EPS = 0.0001
 _cache: dict[str, Any] = {"at": 0.0, "data": None}
 _token: dict[str, Any] = {"value": None, "exp": 0.0}
 
 
 def table() -> str:
-    value = (os.getenv("GCP_BILLING_TABLE") or "").strip().strip("`")
+    value = (os.getenv("GCP_BILLING_TABLE") or os.getenv("GCP_BILLING_BQ_TABLE") or "").strip().strip("`")
     return value if _TABLE.match(value) and value.count(".") == 2 else ""
 
 
 def _key() -> dict[str, Any] | None:
-    raw = (os.getenv("GCP_SA_JSON") or "").strip()
+    raw = (os.getenv("GCP_SA_JSON") or os.getenv("GCP_BILLING_SA_JSON") or "").strip()
     path = (os.getenv("GCP_SA_FILE") or "").strip()
     try:
         if not raw and path:
-            raw = Path(path).read_text(encoding="utf-8")
+            raw = Path(path).read_text(encoding="utf-8-sig")
+        elif raw and not raw.startswith("{"):
+            p = Path(raw)
+            if p.exists() and p.is_file():
+                raw = p.read_text(encoding="utf-8-sig")
+            else:
+                raw = base64.b64decode(raw, validate=True).decode("utf-8")
         data = json.loads(raw) if raw else None
     except (OSError, ValueError):
         return None
@@ -53,6 +60,12 @@ def _key() -> dict[str, Any] | None:
 
 def configured() -> bool:
     return bool(table() and _key())
+
+
+def cached() -> dict[str, Any] | None:
+    """Последний успешный кэшированный свод из BigQuery (без сетевого запроса)."""
+    data = _cache.get("data")
+    return data if isinstance(data, dict) and not data.get("error") else None
 
 
 # ------------------------------------------------------------------ подпись JWT без cryptography
@@ -89,13 +102,21 @@ def _b64(data: bytes) -> str:
 
 
 def signed_jwt(key: dict[str, Any], *, now: float | None = None) -> str:
-    import rsa
-
     iat = int(now if now is not None else time.time())
     header = _b64(json.dumps({"alg": "RS256", "typ": "JWT"}).encode())
     claims = _b64(json.dumps({"iss": key["client_email"], "scope": SCOPE, "aud": TOKEN_URL, "iat": iat, "exp": iat + 3600}).encode())
     signing_input = f"{header}.{claims}".encode()
-    signature = rsa.sign(signing_input, private_key(str(key["private_key"])), "SHA-256")
+    pem = str(key["private_key"])
+    try:
+        import rsa
+
+        signature = rsa.sign(signing_input, private_key(pem), "SHA-256")
+    except ImportError:
+        from cryptography.hazmat.primitives import hashes, serialization
+        from cryptography.hazmat.primitives.asymmetric import padding
+
+        priv = serialization.load_pem_private_key(pem.encode("utf-8"), password=None)
+        signature = priv.sign(signing_input, padding.PKCS1v15(), hashes.SHA256())
     return f"{header}.{claims}.{_b64(signature)}"
 
 
@@ -114,13 +135,18 @@ async def _access_token(http) -> str | None:  # noqa: ANN001
 
 # ------------------------------------------------------------------ запрос и свод
 def sql(tbl: str, since: date) -> str:
-    """Суточные суммы по услугам: cost — расход по прайсу, promo — кредиты-акции (отрицательные, там же «Free Trial»), other_credits — прочие скидки."""
+    """Суточные суммы по услугам и SKU: cost — расход по прайсу, promo — кредиты-акции (отрицательные, «Free Trial»),
+    other_credits — прочие скидки, first_paid_at — точный момент первого списания свыше кредитов (трата $30)."""
     return (
-        "SELECT service.description AS service, FORMAT_DATE('%F', DATE(usage_start_time, 'Asia/Tashkent')) AS day, "
+        "SELECT service.description AS service, IFNULL(sku.description, '') AS sku, "
+        "FORMAT_DATE('%F', DATE(usage_start_time, 'Asia/Tashkent')) AS day, "
         "IFNULL(MAX(currency), 'USD') AS currency, SUM(cost) AS cost, "
         "SUM((SELECT IFNULL(SUM(c.amount), 0) FROM UNNEST(credits) c WHERE c.type = 'PROMOTION')) AS promo, "
-        "SUM((SELECT IFNULL(SUM(c.amount), 0) FROM UNNEST(credits) c WHERE c.type != 'PROMOTION')) AS other_credits "
-        f"FROM `{tbl}` WHERE usage_start_time >= TIMESTAMP('{since.isoformat()}') GROUP BY service, day"
+        "SUM((SELECT IFNULL(SUM(c.amount), 0) FROM UNNEST(credits) c WHERE c.type != 'PROMOTION')) AS other_credits, "
+        "FORMAT_TIMESTAMP('%Y-%m-%dT%H:%M:%SZ', MIN(CASE WHEN cost + (SELECT IFNULL(SUM(c.amount), 0) FROM UNNEST(credits) c) > 0.0001 "
+        "THEN usage_start_time END)) AS first_paid_at, "
+        "FORMAT_TIMESTAMP('%Y-%m-%dT%H:%M:%SZ', MAX(export_time)) AS last_export_at "
+        f"FROM `{tbl}` WHERE usage_start_time >= TIMESTAMP('{since.isoformat()}') GROUP BY service, sku, day"
     )
 
 
@@ -131,15 +157,35 @@ def _rows(result: dict[str, Any]) -> list[dict[str, Any]]:
         values = [c.get("v") for c in r.get("f") or []]
         row = dict(zip(names, values))
         try:
-            out.append({"service": str(row.get("service") or "—"), "day": str(row["day"]), "currency": str(row.get("currency") or "USD"),
-                        "cost": float(row.get("cost") or 0), "promo": float(row.get("promo") or 0), "other_credits": float(row.get("other_credits") or 0)})
+            item: dict[str, Any] = {
+                "service": str(row.get("service") or "—"),
+                "day": str(row["day"]),
+                "currency": str(row.get("currency") or "USD"),
+                "cost": float(row.get("cost") or 0),
+                "promo": float(row.get("promo") or 0),
+                "other_credits": float(row.get("other_credits") or 0),
+            }
+            if row.get("sku"):
+                item["sku"] = str(row["sku"])
+            if row.get("first_paid_at"):
+                item["first_paid_at"] = str(row["first_paid_at"])
+            if row.get("last_export_at"):
+                item["last_export_at"] = str(row["last_export_at"])
+            out.append(item)
         except (KeyError, TypeError, ValueError):
             continue
     return out
 
 
-def summarize(rows: list[dict[str, Any]], today: date, *, credit_total_usd: float = 300.0) -> dict[str, Any]:
-    """Чистый свод строк экспорта: расход на API и на другое (сегодня, вчера, месяц, всего), кредит и сколько осталось."""
+def summarize(
+    rows: list[dict[str, Any]],
+    today: date,
+    *,
+    credit_total_usd: float = 300.0,
+    deposit_total_usd: float = 30.0,
+) -> dict[str, Any]:
+    """Чистый свод строк экспорта: расход на API и на другое, остаток бонуса ($300),
+    остаток депозита ($30) и точный момент первого списания с депозита."""
     def split(pred) -> dict[str, float]:  # noqa: ANN001
         api = sum(r["cost"] for r in rows if pred(r["day"]) and API_SERVICE.search(r["service"]))
         other = sum(r["cost"] for r in rows if pred(r["day"]) and not API_SERVICE.search(r["service"]))
@@ -147,17 +193,58 @@ def summarize(rows: list[dict[str, Any]], today: date, *, credit_total_usd: floa
 
     iso = today.isoformat()
     yesterday = (today - timedelta(days=1)).isoformat()
+    week_since = (today - timedelta(days=6)).isoformat()
+    month_since = (today - timedelta(days=29)).isoformat()
     month = iso[:7]
-    promo_used = -sum(r["promo"] for r in rows)       # кредиты в экспорте отрицательные
+    promo_used = max(0.0, -sum(r["promo"] for r in rows))       # кредиты в экспорте отрицательные
     by_service: dict[str, float] = {}
+    paid_candidates: list[tuple[str, dict[str, Any], float]] = []
+    export_times: list[str] = []
     for r in rows:
         by_service[r["service"]] = by_service.get(r["service"], 0.0) + r["cost"]
+        if r.get("last_export_at"):
+            export_times.append(str(r["last_export_at"]))
+        row_net = float(r["cost"]) + float(r["promo"]) + float(r["other_credits"])
+        if row_net > _PAID_EPS:
+            sort_key = str(r.get("first_paid_at") or f"{r['day']}T00:00:00Z")
+            paid_candidates.append((sort_key, r, row_net))
+
+    charged = max(0.0, sum(r["cost"] + r["promo"] + r["other_credits"] for r in rows))
+    deposit_started = charged > _PAID_EPS
+    first_charge: dict[str, Any] | None = None
+    if deposit_started and paid_candidates:
+        paid_candidates.sort(key=lambda item: item[0])
+        ts, row, amt = paid_candidates[0]
+        first_charge = {
+            "at": row.get("first_paid_at") or ts,
+            "day": row["day"],
+            "service": row["service"],
+            "sku": row.get("sku") or None,
+            "usd": round(amt, 4),
+        }
+
     out = {
-        "today": split(lambda d: d == iso), "yesterday": split(lambda d: d == yesterday),
-        "month": split(lambda d: d.startswith(month)), "total": split(lambda d: True),
-        "credit": {"total_usd": credit_total_usd, "used_usd": round(promo_used, 2), "left_usd": round(credit_total_usd - promo_used, 2)},
-        "charged_usd": round(sum(r["cost"] + r["promo"] + r["other_credits"] for r in rows), 2),   # что реально списано с карты
+        "today": split(lambda d: d == iso),
+        "yesterday": split(lambda d: d == yesterday),
+        "week": split(lambda d: d >= week_since),
+        "month": split(lambda d: d.startswith(month)),
+        "last_30d": split(lambda d: d >= month_since),
+        "total": split(lambda d: True),
+        "credit": {
+            "total_usd": round(credit_total_usd, 2),
+            "used_usd": round(promo_used, 2),
+            "left_usd": round(max(0.0, credit_total_usd - promo_used), 2),
+        },
+        "deposit": {
+            "total_usd": round(deposit_total_usd, 2),
+            "used_usd": round(charged, 2),
+            "left_usd": round(max(0.0, deposit_total_usd - charged), 2),
+            "started": deposit_started,
+            "first_charge": first_charge,
+        },
+        "charged_usd": round(charged, 2),   # что реально списано поверх бонусов (из $30 / с карты)
         "export_since": min((r["day"] for r in rows), default=None),
+        "last_export_at": max(export_times) if export_times else None,
         "services": [{"service": s, "usd": round(v, 2)} for s, v in sorted(by_service.items(), key=lambda kv: -kv[1]) if abs(v) >= 0.005][:8],
         "currency": next((r["currency"] for r in rows), "USD"),
     }
@@ -175,23 +262,54 @@ async def fetch(*, force: bool = False) -> dict[str, Any] | None:
     from . import gcloud
 
     key = _key() or {}
-    project = table().split(".")[0]
+    project = (os.getenv("GCP_BILLING_PROJECT_ID") or "").strip() or str(key.get("project_id") or "").strip() or table().split(".")[0]
     try:
         async with httpx.AsyncClient(timeout=30) as http:
             token = await _access_token(http)
             if not token:
                 return {"error": "нет ключа сервисного аккаунта"}
             since = datetime.now(timezone.utc).date() - timedelta(days=120)
-            res = await http.post(f"https://bigquery.googleapis.com/bigquery/v2/projects/{project}/queries",
-                                  headers={"Authorization": f"Bearer {token}"},
-                                  json={"query": sql(table(), since), "useLegacySql": False, "timeoutMs": 25000, "maxResults": 5000})
+            headers = {"Authorization": f"Bearer {token}"}
+            res = await http.post(
+                f"https://bigquery.googleapis.com/bigquery/v2/projects/{project}/queries",
+                headers=headers,
+                json={"query": sql(table(), since), "useLegacySql": False, "timeoutMs": 25000, "maxResults": 5000},
+            )
             res.raise_for_status()
             result = res.json()
+            if not result.get("jobComplete", True):
+                job_ref = result.get("jobReference") or {}
+                job_id = str(job_ref.get("jobId") or "").strip()
+                location = str(job_ref.get("location") or "").strip()
+                if job_id:
+                    params: dict[str, Any] = {"timeoutMs": 10000}
+                    if location:
+                        params["location"] = location
+                    for _ in range(3):
+                        poll = await http.get(
+                            f"https://bigquery.googleapis.com/bigquery/v2/projects/{project}/queries/{job_id}",
+                            headers=headers,
+                            params=params,
+                        )
+                        poll.raise_for_status()
+                        result = poll.json()
+                        if result.get("jobComplete", False):
+                            break
         if not result.get("jobComplete", True):
             return {"error": "BigQuery ещё считает — спросите чуть позже"}
         today = datetime.now(timezone(timedelta(hours=5))).date()
-        data = {**summarize(_rows(result), today, credit_total_usd=gcloud.TRIAL_USD), "as_of": datetime.now(timezone.utc).isoformat(timespec="minutes"),
-                "table": table(), "account": key.get("client_email")}
+        summary = summarize(
+            _rows(result),
+            today,
+            credit_total_usd=gcloud.TRIAL_USD,
+            deposit_total_usd=gcloud.DEPOSIT_USD,
+        )
+        data = {
+            **summary,
+            "as_of": datetime.now(timezone.utc).isoformat(timespec="minutes"),
+            "table": table(),
+            "account": key.get("client_email"),
+        }
     except Exception as exc:
         logger.warning("gcp billing: не вышло", exc_info=True)
         return {"error": f"{type(exc).__name__}: {str(exc)[:160]}"}
@@ -199,4 +317,4 @@ async def fetch(*, force: bool = False) -> dict[str, Any] | None:
     return data
 
 
-__all__ = ["configured", "fetch", "summarize", "sql", "signed_jwt", "private_key", "table"]
+__all__ = ["cached", "configured", "fetch", "summarize", "sql", "signed_jwt", "private_key", "table"]
