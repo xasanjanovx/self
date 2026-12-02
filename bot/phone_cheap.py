@@ -18,11 +18,14 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import io
 import json
 import logging
 import os
 import re
+import random
 import time
+import wave
 from collections import deque
 from dataclasses import dataclass
 from typing import Any
@@ -386,6 +389,7 @@ class PhoneCheap:
         self.phone_ws = phone_ws
         self.uid = profile.telegram_id
         self.turn = phone.PhoneTurn(uid=self.uid, device=dict(device))
+        self.turn.input_kind = "voice"
         self.turn.emit = self.to_phone
         self.runner = phone.make_runner(self.turn)
         self.ctx = agent_tools.ToolContext(profile=profile, text="(телефон)")
@@ -477,6 +481,7 @@ class PhoneCheap:
                     continue
                 kind = data.get("type")
                 if kind == "text" and str(data.get("text") or "").strip():
+                    self.turn.input_kind = "text"
                     self.last_activity = time.monotonic()
                     self.queue.put_nowait(("text", str(data["text"]), True))
                 elif kind == "device" and isinstance(data.get("device"), dict):
@@ -549,6 +554,7 @@ class PhoneCheap:
         from . import voiceprint
 
         wav = pcm_to_wav(pcm, INPUT_RATE)
+        self.turn.input_kind = "voice"
         if self.owner_check:
             verdict = await voiceprint.is_other(self.uid, wav)
             if verdict.get("other"):
@@ -556,6 +562,14 @@ class PhoneCheap:
                 logger.info("phone cheap: чужой голос — не отвечаю (сходство %s, z %s)", verdict.get("score"), verdict.get("z"))
                 await self.to_phone({"type": "turn_complete"})
                 return
+        recorded = await phone.capture_voice_segment(self.turn, wav)
+        if recorded is not None:
+            if recorded:
+                await self.speaker.say(recorded)
+            else:
+                await self.to_phone({"type": "status", "text": "Голос записан. Можно продолжить или сказать «отправь»."})
+            await self.to_phone({"type": "turn_complete"})
+            return
         if await self._try_instant(wav):
             return
         stt = asyncio.create_task(self._transcribe(wav), name="phone-stt")
@@ -580,6 +594,9 @@ class PhoneCheap:
             return False
         said = heard["text"]
         text = heard["after"] if heard.get("name") else said
+        if self.turn.device.get("command_first_v1") and heard.get("name") and not text.strip():
+            if await self._recorded_acknowledgement(said):
+                return True
         cmd = instant.parse(text)
         first, _, rest = text.partition(" ")
         if cmd is None and rest and first[:1] in {"д", "ж", "ч"}:
@@ -622,6 +639,43 @@ class PhoneCheap:
             self.log.append(("Ты", answer))
             await self.to_phone({"type": "jarvis", "text": answer})
             await self.speaker.say(answer)
+        await self.to_phone({"type": "turn_complete"})
+        self.turns += 1
+        return True
+
+    async def _recorded_acknowledgement(self, said: str) -> bool:
+        """A repeated name uses an existing Russian WAV, never a generation call."""
+        from . import qwen_live
+        from .tg_user import data_dir
+        from .phone_live import GREETINGS_VERSION
+        from . import ai as ai_mod
+
+        use_qwen = self.persona.voice_model == "qwen" and qwen_live.available()
+        voice_key = f"qwen-{self.persona.qwen_voice}" if use_qwen else ai_mod.voice_tag(self.persona.voice)
+        key = f"v{GREETINGS_VERSION}_{voice_key}_{self.persona.lang}_{self.persona.honorific}"
+        try:
+            cached = json.loads((data_dir() / f"greetings_{key}.json").read_text(encoding="utf-8"))
+            clips = [c for c in cached.get("clips", []) if c.get("lang", "ru") == "ru"]
+            if not clips:
+                return False
+            clip = random.choice(clips)
+            with wave.open(io.BytesIO(base64.b64decode(clip["wav"])), "rb") as audio:
+                if (audio.getnchannels(), audio.getsampwidth(), audio.getframerate()) != (1, 2, 24000):
+                    return False
+                pcm = audio.readframes(audio.getnframes())
+            if not pcm:
+                return False
+        except (OSError, ValueError, KeyError, TypeError, wave.Error):
+            return False
+        self.user_lines.append(said)
+        self.jarvis_lines.append(str(clip.get("text") or ""))
+        self.speaker.speaking = True
+        try:
+            await self.to_phone({"type": "jarvis", "text": str(clip.get("text") or "")})
+            for offset in range(0, len(pcm), FREE_CHUNK):
+                await self.to_phone(pcm[offset:offset + FREE_CHUNK])
+        finally:
+            self.speaker.speaking = False
         await self.to_phone({"type": "turn_complete"})
         self.turns += 1
         return True

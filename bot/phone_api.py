@@ -294,8 +294,11 @@ async def wake_check(request: web.Request) -> web.Response:
 
     started = time.monotonic()
     uid = owner_id()
-    if uid is not None:
+    command_first = bool(data.get("command_first_v1"))
+    if uid is not None and not command_first:
         phone_live.prewarm(uid)
+    elif uid is not None:
+        phone_live.discard(uid)  # a recorded local acknowledgement needs no Live session
     device = data.get("device") if isinstance(data.get("device"), dict) else {}
     verdict = await judge_wake(uid, audio, confident=bool(data.get("confident")), media=bool(data.get("media")), aec=bool(data.get("aec")))
     if verdict.get("unchecked"):
@@ -319,17 +322,18 @@ async def wake_check(request: web.Request) -> web.Response:
             return web.json_response({"ok": False, "reason": "watch", "text": verdict["text"]})
     after = verdict.get("after") or ""
     if not verdict.get("fast"):
-        return web.json_response({"ok": True, "text": verdict["text"], "command": bool(after)})
+        return web.json_response({"ok": True, "text": verdict["text"], "command": bool(after), "command_text": after})
     from . import billing
 
     native_live = bool(data.get("native_audio_v1")) and phone_live._modes.get(uid, "live") == "live" and billing.live_allowed("phone")
-    if data.get("act") and after and uid is not None and not native_live:
+    if data.get("act") and after and uid is not None and (command_first or not native_live):
         # 27.09 «моментально и бесплатно»: телефон дождался конца фразы — команду делаем сразу, без разговора с Gemini
         done = await _instant_command(uid, verdict["text"], after, device)
         if done is not None:
             logger.info("wake check: сразу команда «%s» → %s за %.2f с (без Live)", verdict["text"][:60], done["tool"], time.monotonic() - started)
             return web.json_response({"ok": True, "text": verdict["text"], "fast": True, **done})
-    return web.json_response({"ok": True, "text": verdict["text"], "command": bool(after), "voice": verdict.get("voice"), "fast": True})
+    return web.json_response({"ok": True, "text": verdict["text"], "command": bool(after), "command_text": after,
+                              "voice": verdict.get("voice"), "fast": True})
 
 
 async def judge_wake(uid: int | None, audio: bytes, *, confident: bool = False, media: bool = False, aec: bool = False,
@@ -345,6 +349,9 @@ async def judge_wake(uid: int | None, audio: bytes, *, confident: bool = False, 
     where = "" if source == "телефон" else f" [{source}]"
     tag = "" if source == "телефон" else f"{source}: "
     voice, heard = await asyncio.gather(voiceprint.verify(uid, audio) if uid is not None else _no_voice(), wakeword.check(audio))
+    if (not voice.get("ok") and uid is not None and not media and heard
+            and heard.get("name") and heard.get("after") and heard.get("pos", 9) <= 1):
+        voice = await voiceprint.verify_continuous(uid, audio, voice)
     took = time.monotonic() - started
     if not voice.get("ok"):
         # чужой голос и телевизор отсекаем сразу
@@ -646,6 +653,8 @@ async def _instant_command(uid: int, said: str, after: str, device: dict[str, An
         return None  # разговор откроется уже в нужном режиме — там JES и подтвердит голосом
     if cmd is None or (device.get("locked") and cmd.tool in phone_live.NEED_UNLOCK):
         return None  # заблокирован — после разблокировки доделает Gemini (ему нужна фраза)
+    if cmd.tool == "telegram_call":
+        return None  # keep the action channel open for the native call result/unlock request
     profile = await profile_by_id(uid)
     turn = phone.PhoneTurn(uid=uid, device=device)
     ctx = agent_tools.ToolContext(profile=profile, text=said)
@@ -1020,6 +1029,14 @@ async def draft_event(request: web.Request) -> web.Response:
     return web.json_response({"ok": ok}, status=200 if ok else 409)
 
 
+async def native_event(request: web.Request) -> web.Response:
+    from . import phone_native
+
+    data = await _json(request)
+    ok = phone_native.event(_owner_or_500(), str(data.get("id") or ""), str(data.get("state") or ""), data)
+    return web.json_response({"ok": ok}, status=200 if ok else 409)
+
+
 async def voice_enroll(request: web.Request) -> web.Response:
     """Запись голоса из приложения: 10 раз «JES» + ~40 с чтения → отпечаток и порог «только мой голос»."""
     from . import voiceprint
@@ -1114,6 +1131,7 @@ def build_app() -> web.Application:
     app.router.add_get("/jarvis/v1/phone/pull", phone_pull)
     app.router.add_post("/jarvis/v1/phone/state", phone_state)
     app.router.add_post("/jarvis/v1/draft/event", draft_event)
+    app.router.add_post("/jarvis/v1/native/event", native_event)
     app.router.add_post("/jarvis/v1/voice/enroll", voice_enroll)
     app.router.add_get("/jarvis/v1/voice/status", voice_status)
     app.router.add_post("/jarvis/v1/voice/forget", voice_forget)

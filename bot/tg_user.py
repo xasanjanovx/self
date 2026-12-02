@@ -261,6 +261,7 @@ async def dialogs(*, fresh: bool = False) -> list[dict[str, Any]]:
             "username": getattr(entity, "username", None) or "",
             "kind": "group" if d.is_group else "user",
             "unread": int(d.unread_count or 0),
+            "mentions": int(getattr(d.dialog, "unread_mentions_count", 0) or 0),
             "muted": bool(getattr(getattr(d.dialog, "notify_settings", None), "mute_until", None)),
             "_peer": d.input_entity,
             "_last_date": getattr(d, "date", None),
@@ -417,11 +418,12 @@ async def latest_incoming(limit: int = 1, tz: Any = None) -> dict[str, Any]:
             "search_complete": complete, "note": "Часть истории недоступна — не называй результат точно последним." if not complete else ""}
 
 
-async def send(chat: dict[str, Any], text: str) -> bool:
+async def send(chat: dict[str, Any], text: str, *, reply_to: int | None = None) -> bool:
     c = await client()
     if c is None:
         return False
-    await c.send_message(_peer(chat), text)
+    kwargs = {"reply_to": reply_to} if reply_to else {}
+    await c.send_message(_peer(chat), text, **kwargs)
     return True
 
 
@@ -446,7 +448,9 @@ def _msg_view(msg: Any, *, me_id: int | None, chat_name: str, tz: Any = None) ->
     if not text and getattr(msg, "media", None) is not None:
         text = "[" + type(msg.media).__name__.replace("MessageMedia", "").lower() + "]"
     when = getattr(msg, "date", None)
-    return {"from": sender, "text": text[:400], "time": when.astimezone(_tz(tz)).strftime("%d.%m %H:%M") if when else ""}
+    return {"id": getattr(msg, "id", None), "from": sender, "text": text[:1500],
+            "mentioned": bool(getattr(msg, "mentioned", False)),
+            "time": when.astimezone(_tz(tz)).strftime("%d.%m %H:%M") if when else ""}
 
 
 async def recent(chat: dict[str, Any], limit: int = 6, tz: Any = None, *, incoming_only: bool = False) -> list[dict[str, Any]]:
@@ -492,6 +496,61 @@ async def unread(limit_chats: int = 8, per_chat: int = 3, tz: Any = None) -> lis
             msgs = []
         out.append({"chat": chat["name"], "kind": chat["kind"], "unread": chat["unread"], "messages": msgs})
     return out
+
+
+async def attention(limit_chats: int = 10, tz: Any = None) -> list[dict[str, Any]]:
+    """Unread private messages and actual unread group mentions, without marking read."""
+    c = await client()
+    if c is None:
+        return []
+    chats = [d for d in await dialogs(fresh=True)
+             if (d["kind"] == "user" and d["unread"] > 0) or (d["kind"] == "group" and d.get("mentions", 0) > 0)]
+    chats.sort(key=lambda d: (d["kind"] != "user", d.get("muted", False)))
+    out = []
+    for chat in chats[:limit_chats]:
+        try:
+            if chat["kind"] == "group":
+                from telethon.tl.functions.messages import GetUnreadMentionsRequest
+                result = await c(GetUnreadMentionsRequest(peer=_peer(chat), offset_id=0, add_offset=0, limit=10, max_id=0, min_id=0))
+                people = {u.id: u for u in getattr(result, "users", [])}
+                messages = []
+                for m in reversed(result.messages):
+                    if not getattr(m, "mentioned", False) or getattr(m, "out", False):
+                        continue
+                    view = _msg_view(m, me_id=getattr(_me, "id", None), chat_name=chat["name"], tz=tz)
+                    sender = people.get(getattr(m, "sender_id", None))
+                    if sender is not None:
+                        view["from"] = display_name(sender)
+                    messages.append(view)
+            else:
+                messages = await recent(chat, limit=min(5, chat["unread"]), tz=tz, incoming_only=True)
+            out.append({"chat": chat["name"], "chat_id": chat["id"], "kind": chat["kind"],
+                        "reason": "упоминание" if chat["kind"] == "group" else "личное сообщение", "messages": messages})
+        except Exception:
+            logger.warning("Telegram attention failed for one chat", exc_info=True)
+            out.append({"chat": chat["name"], "chat_id": chat["id"], "error": "Не удалось прочитать этот чат"})
+    return out
+
+
+async def send_voice(chat: dict[str, Any], wav: bytes) -> bool:
+    """Encode original microphone audio to Opus; never synthesize or rewrite it."""
+    import asyncio
+    import io
+    c = await client()
+    if c is None:
+        return False
+    process = await asyncio.create_subprocess_exec("ffmpeg", "-hide_banner", "-loglevel", "error", "-i", "pipe:0",
+                                                  "-vn", "-c:a", "libopus", "-b:a", "32k", "-ac", "1", "-f", "ogg", "pipe:1",
+                                                  stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
+    try:
+        ogg, errors = await asyncio.wait_for(process.communicate(wav), 20)
+    except BaseException:
+        process.kill(); await process.wait(); raise
+    if process.returncode or not ogg.startswith(b"OggS"):
+        raise RuntimeError("Не удалось подготовить оригинальное голосовое сообщение")
+    audio = io.BytesIO(ogg); audio.name = "voice.ogg"
+    await c.send_file(_peer(chat), audio, voice_note=True)
+    return True
 
 
 async def latest(limit_chats: int = 4, tz: Any = None) -> list[dict[str, Any]]:

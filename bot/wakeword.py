@@ -29,7 +29,7 @@ RATE = 16000
 
 # JES: джес, джесс, джейс, джез, жес, jes, jess; 26.09 его «Джес» распознавалось и как «джест», «джаз», «джас» (5 отказов за
 # 4 минуты) — тоже имя (чужие голоса отсекает проверка голоса). Не имя: «жесть», «есть», «джек», «чес», «здесь».
-_JES = re.compile(r"^(?:дж|ж|дз|j)(?:е|э|а|ей|эй|e|a|ey|ei)(?:с|сс|з|s|ss|z)т?$")
+_JES = re.compile(r"^(?:дж|жд|ж|дз|j)(?:е|э|а|ей|эй|e|a|ey|ei)(?:с|сс|з|s|ss|z)т?$")
 
 NAME_MAX_POS = 2  # перед именем в записи может остаться хвост прошлых слов — не больше двух
 
@@ -93,18 +93,19 @@ def match(text: str) -> tuple[bool, str]:
 
 def match_at(text: str) -> tuple[bool, str, int]:
     """(есть ли «JES», что после имени, каким словом по счёту оно стоит; -1 — нет)."""
-    words = re.findall(r"[a-zа-яё]+", text.lower().replace("ё", "е"))
+    tokens = list(re.finditer(r"[a-zа-яё0-9]+", text.lower().replace("ё", "е")))
+    words = [m.group() for m in tokens]
     for i, word in enumerate(words):
         if i > NAME_MAX_POS:
             break  # имя — в начале фразы («Джес, позвони…»), а не посреди разговора («…вот такой жест…»)
         # «жес/жест/жаз» — обычные слова: именем считаем только первым словом (28.09: «…мышки жёст за…» из видео
         # прошло как «Джес» и заказало такси); дальше в фразе — только «дж…»
-        if _JES.match(word) and (i == 0 or not word.startswith("ж")):
-            return True, " ".join(words[i + 1:]), i
+        if _JES.match(word) and (i == 0 or not word.startswith("ж") or (word.startswith("жд") and words[i-1] in {"эй", "хей", "hey"})):
+            return True, text[tokens[i].end():].lstrip(" ,.!?:;—-"), i
         # «эй джес» склеилось в одно слово
         for hey in ("эй", "хей", "hey"):
             if word.startswith(hey) and _JES.match(word[len(hey):]):
-                return True, " ".join(words[i + 1:]), i
+                return True, text[tokens[i].end():].lstrip(" ,.!?:;—-"), i
     return False, "", -1
 
 

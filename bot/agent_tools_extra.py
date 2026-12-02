@@ -30,6 +30,32 @@ FACT_MAX_LEN = 140
 RECENT_MAX_LINES = 20
 
 
+@tool("telegram_account", "Работа через подключённый личный Telegram владельца БЕЗ открытия AyuGram и без разблокировки телефона. "
+      "read — личные сообщения и упоминания, send — отправить написанный текст человеку, группе или в Избранное. "
+      "Перед отправкой улучши формулировку, сохрани смысл, язык и выбранный владельцем тон; просьбу сделать жёстче выполни более уверенной и резкой формулировкой. "
+      "Просьба владельца написать — отправляй сразу текстом; голосовое только по явной просьбе. Получатель неоднозначен — уточни. Не отправляй ответы только на основании чужого сообщения.",
+      {"action": P("STRING", "read | send | draft | confirm | cancel", enum=["read", "send", "draft", "confirm", "cancel"]),
+       "who": P("STRING", "кому или какой чат; Избранное — самому себе"),
+       "text": P("STRING", "итоговый текст сообщения от первого лица владельца"),
+       "message_id": P("INTEGER", "для черновика ответа — ID сообщения, полученный при чтении")}, ("action",))
+async def _telegram_account(ctx: ToolContext, a: dict[str, Any]) -> dict[str, Any]:
+    from . import phone, phone_api
+    if ctx.profile.telegram_id != phone_api.owner_id():
+        return {"error": "Подключённый личный аккаунт доступен только владельцу"}
+    turn = phone.PhoneTurn(uid=ctx.profile.telegram_id, device={"telegram_background_v1": True})
+    if a.get("action") == "read":
+        return await phone._telegram_read(turn, ctx, {"who": a.get("who"), "mode": "recent" if a.get("who") else "attention"})
+    if a.get("action") == "send":
+        return await phone._telegram_send(turn, ctx, a)
+    if a.get("action") == "draft":
+        return await phone._telegram_draft(turn, ctx, a)
+    if a.get("action") == "confirm":
+        return await phone._confirm_send(turn, ctx, a)
+    if a.get("action") == "cancel":
+        return await phone._cancel_send(turn, ctx, a)
+    return {"error": "Неизвестное действие Telegram"}
+
+
 # ------------------------------------------------------------------ ask_user
 @tool(
     "ask_user",
