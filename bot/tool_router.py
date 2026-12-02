@@ -1,0 +1,234 @@
+"""Умный роутер инструментов и уровня мышления (Flash ⇄ Pro) для агента JES.
+
+Зачем: передавать все 115+ схем инструментов на каждую фразу вредно — модель медленнее,
+чаще путает пересекающиеся инструменты и тратит лишние токены. Роутер отбирает только
+релевантные домены (~18–40 инструментов) + сохраняет инструменты из недавнего диалога
+(чтобы работали уточнения «удали вторую», «перерисуй ещё раз»).
+"""
+from __future__ import annotations
+
+import re
+from typing import Any
+
+CORE_TOOLS: set[str] = {
+    "ask_user",
+    "remember_about_me",
+    "open_screen",
+    "hand_off",
+    "delete_by_query",
+    "web_search",
+    "calculate",
+    "fetch_url",
+    "add_task",
+    "list_tasks",
+    "complete_tasks",
+    "add_note",
+    "list_notes",
+    "find_records",
+    "draft_message",
+}
+
+DOMAIN_TOOLS: dict[str, set[str]] = {
+    "finance": {
+        "list_finance_entries", "get_finance_stats", "add_finance_entries", "update_finance_entry",
+        "update_finance_entries", "delete_finance_entries", "set_account_balance", "list_budgets",
+        "set_budget", "list_recurring", "add_recurring", "update_recurring", "delete_recurring",
+        "deep_analysis", "currency_rates", "cashflow_radar", "calculate",
+    },
+    "debts": {
+        "record_debt", "list_debts", "set_debt_deadline", "clear_debt_deadline", "list_debt_deadlines",
+        "clear_unnamed_debt", "list_finance_entries", "update_finance_entry", "cashflow_radar", "draft_message",
+    },
+    "nutrition": {
+        "list_calorie_logs", "get_nutrition_summary", "add_calorie_logs", "update_calorie_log",
+        "delete_calorie_logs", "set_nutrition_plan", "log_weight", "delete_weight", "my_habits", "watch_health",
+    },
+    "tasks_plan": {
+        "list_tasks", "add_task", "update_task", "update_tasks", "complete_tasks", "delete_tasks",
+        "list_reminders", "add_reminder", "update_reminder", "delete_reminders",
+        "add_daily", "list_daily", "daily_done", "delete_daily",
+        "day_plan", "edit_plan", "plan_done", "week_plan",
+        "calendar_events", "calendar_add_event",
+        "place_reminder", "save_place", "list_place_reminders", "delete_place_reminder",
+        "update_note", "delete_notes", "delete_by_query",
+    },
+    "goals_habits": {
+        "list_goals", "add_goal", "update_goal", "delete_goals", "goal_checkin",
+        "log_weight", "delete_weight", "my_habits",
+        "save_video", "video_resume_link", "list_saved_videos", "forget_video",
+    },
+    "wake_prayer": {
+        "get_wake", "set_wake", "mark_awake", "test_wake_call", "call_me",
+        "prayer_times", "prayer_times_city", "mosques_near", "quran_text",
+    },
+    "research_web": {
+        "web_search", "research", "fetch_url", "brainstorm", "weather", "currency_rates", "deep_analysis",
+    },
+    "home_phone": {
+        "home_control", "home_list", "home_scan", "home_rename",
+        "screen_busy", "screen_time", "where_am_i", "recall_deeds", "call_me", "watch_health",
+    },
+    "vacancy_channel": {
+        "vacancy_status", "vacancy_toggle", "vacancy_check_now",
+        "vacancy_list_queue", "vacancy_regenerate_banner", "vacancy_publish_now",
+    },
+    "media_gen": {
+        "generate_image", "edit_image", "expect_photo",
+    },
+    "system_cloud": {
+        "get_settings", "update_settings", "ai_tokens", "ai_status", "set_ai_balance",
+        "gcloud_billing", "set_gcloud_info", "telegram_account",
+    },
+}
+
+OWNER_ONLY_TOOLS: set[str] = set(DOMAIN_TOOLS["vacancy_channel"])
+
+_DOMAIN_HINTS: dict[str, tuple[str, ...]] = {
+    "finance": (
+        "трат", "расход", "доход", "потрат", "баланс", "карт", "налич", "лимит", "бюджет", "платёж", "платеж",
+        "регуляр", "подписк", "чек", "выписк", "сум", "доллар", "курс", "зарплат", "оплат", "перевод", "счёт", "счет",
+        "кассов", "анализ", "отчёт", "отчет", "статист", "прогноз", "утечк", "экономи", "кэш", "банк", "payme", "click", "uzum", "humo",
+        "xarajat", "daromad", "balans", "karta", "naqd", "to'lov", "tolov", "oylik", "sarfl", "hisob", "valyuta", "budget", "expense", "income",
+    ),
+    "debts": (
+        "долг", "должен", "должн", "займ", "занял", "одолж", "кредит", "рассроч", "погас", "вернул", "вернёт", "вернет",
+        "uzum", "tez", "nasiya", "qarz", "kredit", "muddatli", "debt", "loan", "owe",
+    ),
+    "nutrition": (
+        "ккал", "калор", "кбжу", "белк", "жир", "углевод", "еда", "поесть", "съел", "сьел", "завтрак", "обед", "ужин",
+        "перекус", "вес", "взвесил", "похуде", "набрать", "диета", "питан", "дневник", "блюд", "меню", "рацион",
+        "ovqat", "kkal", "kalor", "nonushta", "tushlik", "kechki", "vazn", "oziqlan", "food", "calorie", "weight", "eat",
+    ),
+    "tasks_plan": (
+        "задач", "дел", "напомн", "будн", "ежеднев", "каждый день", "план", "распис", "календар", "встреч", "созвон",
+        "удали", "убери", "сотри", "перенеси", "сделал", "готово", "выполн", "заметк", "запомн", "место", "гео", "когда буду",
+        "vazifa", "eslat", "reja", "o'chir", "ochir", "bajar", "qildim", "taqvim", "task", "remind", "plan", "calendar", "delete",
+    ),
+    "goals_habits": (
+        "цел", "накоп", "привычк", "челлендж", "зал", "спорт", "бег", "пробеж", "книг", "урок", "видео", "youtube", "youtu.be",
+        "плейлист", "прогресс", "успеваю", "maqsad", "odat", "dars", "goal", "habit", "streak",
+    ),
+    "wake_prayer": (
+        "будильник", "разбуд", "буди", "подъём", "подъем", "проснул", "встал", "фаджр", "бомдод", "такбир", "намаз",
+        "аср", "зухр", "магриб", "иша", "пешин", "шом", "хуфтон", "мечет", "коран", "аят", "сура", "позвони", "набери",
+        "uyg'ot", "uygot", "namoz", "masjid", "quron", "oyat", "qo'ng'iroq", "qongiroq", "prayer", "fajr", "alarm", "call",
+    ),
+    "research_web": (
+        "найди", "поищ", "интернет", "гугл", "подробн", "расскажи про", "кто такой", "что такое", "фильм", "сериал",
+        "книга", "погод", "температур", "дождь", "мозгов", "идеи", "придумай", "посовет", "сравни", "новост", "http://", "https://",
+        "стать", "сайт", "ссылк", "qidir", "ob-havo", "maslahat", "solishtir", "search", "weather", "compare", "research", "url",
+    ),
+    "home_phone": (
+        "свет", "ламп", "телик", "тв", "телевиз", "кондиц", "умный дом", "устройств", "экран", "телефон", "где я",
+        "пульс", "шаги", "сон", "часы", "watch", "chiroq", "konditsioner", "smart home", "tv", "light",
+    ),
+    "vacancy_channel": (
+        "ваканс", "канал", "ishdasiz", "пост", "баннер", "автоподбор", "очеред", "опублик", "перерис", "источник",
+        "реклам", "rich", "vakansiya", "kanal", "elon", "e'lon", "banner", "publish",
+    ),
+    "media_gen": (
+        "нарисуй", "сгенерируй", "картинк", "изображ", "обложк", "логотип", "баннер", "постер", "фото", "убери фон",
+        "улучш", "переведи текст на", "отредактир", "дизайн", "rasm", "chiz", "generate image", "draw", "edit photo",
+    ),
+    "system_cloud": (
+        "cloud", "gcp", "google cloud", "биллинг", "бонус", "кредит", "300", "30$", "токен", "верси", "модел", "настройк",
+        "сколько стои", "баланс ии", "gemini", "vertex", "аккаунт", "telegram", "sozlama", "billing", "quota", "status",
+    ),
+}
+
+_PRO_HINTS: tuple[str, ...] = (
+    "проанализ", "анализ", "стратег", "бизнес", "подробн", "сравни", "посовет", "мозгов", "придумай",
+    "как лучше", "почему", "разбери", "отчёт", "отчет", "прогноз", "кассов", "утечк", "оптимиз",
+    "напиши письмо", "напиши текст", "напиши сообщ", "составь план", "план на неделю", "договор", "резюме", "выписк",
+    "tahlil", "strategiya", "solishtir", "maslahat", "batafsil", "hisobot", "reja tuz", "shartnoma",
+    "analyze", "strategy", "compare", "detailed", "architecture", "forecast", "business", "draft",
+)
+
+_URL_RE = re.compile(r"https?://\S+", re.IGNORECASE)
+
+
+def _recent_tool_names(history: list[dict[str, Any]] | None, lookback: int = 8) -> set[str]:
+    names: set[str] = set()
+    for msg in (history or [])[-lookback:]:
+        for part in msg.get("parts") or []:
+            if not isinstance(part, dict):
+                continue
+            fc = part.get("functionCall") or part.get("function_call")
+            if isinstance(fc, dict) and fc.get("name"):
+                names.add(str(fc["name"]))
+            fr = part.get("functionResponse") or part.get("function_response")
+            if isinstance(fr, dict) and fr.get("name"):
+                names.add(str(fr["name"]))
+    return names
+
+
+def detect_domains(
+    text: str,
+    *,
+    has_photo: bool = False,
+    has_doc: bool = False,
+    is_owner: bool = False,
+) -> set[str]:
+    low = (text or "").lower()
+    domains: set[str] = set()
+    for dom, hints in _DOMAIN_HINTS.items():
+        if dom == "vacancy_channel" and not is_owner:
+            continue
+        if any(h in low for h in hints):
+            domains.add(dom)
+    if _URL_RE.search(text or ""):
+        domains.add("research_web")
+        if "youtu" in low:
+            domains.add("goals_habits")
+    if has_photo:
+        domains.update({"media_gen", "finance", "nutrition", "goals_habits"})
+    if has_doc:
+        domains.update({"finance", "tasks_plan", "research_web"})
+    # Если не сработал ни один узкий домен — даём широкий базовый набор (всё равно < 50% от всех инструментов)
+    if not domains:
+        domains.update({"finance", "tasks_plan", "research_web", "goals_habits"})
+    return domains
+
+
+def select_tools(
+    all_decls: list[dict[str, Any]],
+    text: str,
+    *,
+    history: list[dict[str, Any]] | None = None,
+    has_photo: bool = False,
+    has_doc: bool = False,
+    is_owner: bool = False,
+) -> list[dict[str, Any]]:
+    """Отфильтровать декларации инструментов под текущий запрос + недавний контекст диалога."""
+    domains = detect_domains(text, has_photo=has_photo, has_doc=has_doc, is_owner=is_owner)
+    allowed: set[str] = set(CORE_TOOLS)
+    for dom in domains:
+        allowed.update(DOMAIN_TOOLS.get(dom, ()))
+    # Сохраняем инструменты недавних ходов для уточнений («нет, вторую», «ещё раз»)
+    allowed.update(_recent_tool_names(history))
+    if not is_owner:
+        allowed -= OWNER_ONLY_TOOLS
+    selected = [d for d in all_decls if d.get("name") in allowed]
+    return selected or all_decls
+
+
+def choose_tier(
+    text: str,
+    *,
+    has_doc: bool = False,
+    has_multi_photo: bool = False,
+) -> tuple[str, int]:
+    """Выбрать уровень модели и бюджет размышлений → ('pro' | 'smart', thinking_budget).
+    Pro подключается на сложные аналитические/стратегические/файловые запросы (только пока есть бонус $300)."""
+    clean = (text or "").strip()
+    low = clean.lower()
+    if has_doc or has_multi_photo:
+        return "pro", 1536
+    if len(clean) >= 150 or clean.count("?") >= 2:
+        return "pro", 1536
+    if any(hint in low for hint in _PRO_HINTS):
+        return "pro", 1536
+    return "smart", 256
+
+
+__all__ = ["select_tools", "detect_domains", "choose_tier", "CORE_TOOLS", "DOMAIN_TOOLS", "OWNER_ONLY_TOOLS"]

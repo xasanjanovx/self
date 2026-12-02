@@ -305,6 +305,8 @@ def build_full_prompt(data: VacancyData, *, scene: str | None = None, for_logo: 
 # (build_full_prompt) выглядел как шаблон — этот промпт задаёт целый дизайн.
 # И его просьба: «все вакансии не одним и тем же дизайном, каждый раз по-другому» — поэтому не один стиль, а набор DESIGNS: палитра,
 # шрифт, раскладка и подача фото у каждого свои. Выбор — pick_design: по профессии (fit), но без повторов подряд.
+ISHDASIZ_BRAND_ID = "ishdasiz_brand"
+
 DESIGNS: list[dict] = [
     {
         "id": "gold_black",
@@ -628,10 +630,23 @@ DESIGNS: list[dict] = [
         "photo": ("Joyful candid editorial portrait of an expressive young Uzbek talent laughing naturally in bright sunlit colors, stylish modern "
                   "mixed-media campaign quality."),
     },
+    {
+        "id": ISHDASIZ_BRAND_ID,
+        "fit": (),
+        "style": ("Flagship ISHDASIZ brand visual identity: deep luxurious midnight navy (#07193A) with subtle studio radial glow, "
+                  "vibrant electric yellow (#FFD400) accents, crisp pure white editorial typography, top-left ISHDASIZ wordmark with sleek "
+                  "yellow bar, and curved bright yellow bottom-left Telegram corner badge 'ISHDASIZ — ISH TOPING VA ISHCHI OLING!'."),
+        "layout": ("Clean 3:2 Telegram landscape brand layout matching the ISHDASIZ reference: left ~50% carries crisp italic 'ISHGA TAKLIF', "
+                   "vertical yellow bar + bold job title, aligned circular yellow line-icons for company/location/phone/salary; right ~48% "
+                   "features a sleek large rounded-corner organic photo window with subtle glowing hairline edge showcasing a 100% job-matched photograph."),
+        "photo": ("Authentic photorealistic 85mm editorial photograph of a real Uzbek specialist actively working in the exact real workplace "
+                  "and industry described by the vacancy."),
+    },
 ]
 _DESIGN_BY_ID = {d["id"]: d for d in DESIGNS}
 
 DESIGN_LABELS = {
+    ISHDASIZ_BRAND_ID: "Фирменный ISHDASIZ (премиум)",
     "gold_black": "Чёрный + золото", "fastfood_red": "Фастфуд красный/жёлтый", "neon_green": "Неон-зелёный", "clean_teal": "Бирюзово-белый (клиника)",
     "worker_left_dark": "Тёмный industrial", "red_white_bold": "Бело-красный", "navy_cyan_tech": "Синий tech", "sunset_orange": "Закат оранжево-розовый",
     "emerald_cream": "Изумруд + крем", "purple_glass": "Фиолетовое стекло", "yellow_pop": "Жёлтый pop", "editorial_light": "Светлый editorial",
@@ -651,12 +666,13 @@ def _plain(text: str) -> str:
 def pick_design(data: VacancyData, scene: str | None = None, *, recent: tuple[str, ...] | list[str] = (), seed: str = "",
                 allowed: set[str] | list[str] | None = None) -> dict:
     """Дизайн постера: сначала по профессии (fit), но не из последних RECENT_AVOID; нет подходящих — любой из «давно не было».
-    seed делает выбор воспроизводимым (id вакансии + номер перерисовки), а перерисовка получает другой дизайн."""
+    Для фирменного стиля ISHDASIZ используется `vacancy_brand_image` (режим `brand_banner=True`)."""
     import hashlib
 
     text = _plain(" ".join(filter(None, [data.headline, data.company, scene])))
     recent = list(recent)
-    pool_all = [d for d in DESIGNS if allowed is None or d["id"] in allowed] or DESIGNS      # выключенные в настройках не берём
+    non_brand = [d for d in DESIGNS if d["id"] != ISHDASIZ_BRAND_ID]
+    pool_all = [d for d in non_brand if allowed is None or d["id"] in allowed] or non_brand
     fresh = [d for d in pool_all if d["id"] not in recent[:RECENT_AVOID]]
     fitting = [d for d in fresh if any(word in text for word in d["fit"])]
     pool = fitting or fresh or [d for d in pool_all if d["id"] != (recent[0] if recent else "")] or pool_all
@@ -710,11 +726,92 @@ def poster_title(data: VacancyData) -> str:
     return data.short_title or cut_words(data.headline, 38) or "Xodim kerak"
 
 
+_BRAND_CAMERA_VARIATIONS = (
+    "medium three-quarter editorial portrait with warm natural studio key light and rich creamy depth of field",
+    "dynamic slightly-angled candid action shot mid-work with crisp architectural rim lighting and authentic expression",
+    "bright inviting eye-level commercial photograph showing authentic tools and real workplace depth behind the specialist",
+)
+
+
+def build_brand_poster_prompt(
+    data: VacancyData,
+    *,
+    scene: str | None = None,
+    variation: int = 0,
+    extra_note: str | None = None,
+) -> str:
+    """Фирменный 3:2 Telegram-постер ISHDASIZ (по одобренному референсу Пример 1/3):
+    глубокий синий #07193A + фирменный жёлтый #FFD400 + логотип ISHDASIZ + органическая рамка справа
+    с фотосценой, на 100% совпадающей с профессией, компанией и описанием вакансии."""
+    title = poster_title(data)
+    region = region_name(data.region_tag).upper()
+    place = data.short_place or (cut_words(data.address, 34) if data.address else None)
+    loc_text = f"{region}" + (f" · {place}" if place and region.lower() not in place.lower() else "")
+    phone = pretty_phone(data.phone)
+    handle = vac_handle(data.telegram)
+    salary = data.short_salary or cut_words(data.salary, 32)
+    schedule = data.short_schedule or cut_words(data.schedule, 28)
+    company = cut_words(data.company, 36) if data.company else None
+
+    rows: list[str] = []
+    if company:
+        rows.append(f'Building/company icon: "{company}" (clean bold white)')
+    rows.append(f'Location pin icon: "{loc_text}" (clean bold white)')
+    if schedule:
+        rows.append(f'Clock icon: "{schedule}" (clean white)')
+    if phone:
+        rows.append(f'Phone icon: "{phone}" (clean bold white)')
+    elif handle:
+        rows.append(f'Telegram icon: "{handle}" (clean bold white)')
+    if salary:
+        rows.append(f'Dollar/wallet icon: "{salary}" (LARGER bold luminous yellow #FFD400 — primary eye-catcher)')
+
+    rows_block = "\n".join(f"    {i}. {r}" for i, r in enumerate(rows, 1))
+    cam_var = _BRAND_CAMERA_VARIATIONS[variation % len(_BRAND_CAMERA_VARIATIONS)]
+    job_context = " | ".join(filter(None, [
+        f"Job title: {data.headline}",
+        f"Company: {data.company}" if data.company else None,
+        f"Duties: {'; '.join(data.duties[:3])}" if data.duties else None,
+        f"Requirements: {'; '.join(data.requirements[:3])}" if data.requirements else None,
+    ]))
+    scene_desc = (scene or data.image_prompt or "").strip().rstrip(".")
+    extra_block = f"\nADDITIONAL ART DIRECTION FROM OWNER: {extra_note.strip()}" if extra_note and extra_note.strip() else ""
+
+    return (
+        "Reimagine and upgrade the attached ISHDASIZ job poster into an ultra-crisp, 2026 flagship ad-agency "
+        "LANDSCAPE 3:2 banner tailored specifically for Telegram feeds. Preserve the unmistakable signature ISHDASIZ brand DNA "
+        "(deep luxurious midnight navy #07193A background, vibrant electric yellow #FFD400 accents, crisp pure white typography, "
+        "the exact ISHDASIZ wordmark top-left with a sleek yellow accent bar beneath it, and the curved bright yellow bottom-left "
+        "Telegram corner badge reading 'ISHDASIZ' with 'ISH TOPING VA ISHCHI OLING!'), while elevating EVERY visual detail:\n"
+        "- Background: rich deep midnight navy (#07193A) with subtle luxury studio radial glow and fine architectural depth "
+        "(ZERO flat cheap template look).\n"
+        "- Left ~50% typography block (razor-sharp Swiss alignment, generous breathing room, ZERO clutter):\n"
+        "  • Giant bold italic display title: 'ISHGA' (pure white) and 'TAKLIF' (luminous yellow #FFD400)\n"
+        f"  • Crisp vertical yellow bar + bold white headline EXACTLY: \"{title}\"\n"
+        "  • Sleek minimalist circular yellow line-icons aligned cleanly with crisp modern text — render ONLY these exact items:\n"
+        f"{rows_block}\n"
+        "- Right ~48% of the canvas: sleek large rounded-corner organic photo window (matching the curved frame in the reference) "
+        "with a crisp glowing white/subtle edge, containing a breathtaking photorealistic 85mm photograph that 100% MATCHES THIS EXACT JOB:\n"
+        f"  • Vacancy context: {job_context}\n"
+        + (f"  • Specific visual scene to photograph: {scene_desc}.\n" if scene_desc else "")
+        + f"  • Photography direction: {cam_var}; authentic Uzbek / Central Asian specialist wearing genuine attire for this exact role, "
+        "natural skin texture, real tools/products/environment of this specific business (NEVER reuse the auto-shop photo from the reference "
+        "unless this vacancy is actually an auto shop — the reference is ONLY for the navy/yellow ISHDASIZ frame, logo, and layout!)."
+        f"{extra_block}\n"
+        "- TEXT ACCURACY: render EVERY quoted Uzbek Latin string character for character (exact digits, apostrophes, spacing). "
+        "NEVER copy any old text ('Premio Avtotuning', '+998 99 008 44 44', 'SOTUVCHI') from the reference image! "
+        "Add ZERO watermarks, extra slogans, duplicate words, or gibberish.\n"
+        "- QUALITY: razor-sharp 2K vector-grade typography, cinema color grading, pristine Telegram readability."
+    )
+
+
 def build_poster_prompt(data: VacancyData, *, scene: str | None = None, design: dict | str | None = None) -> str:
     """Промпт постера для Nano Banana: дизайн-бриф выбранного стиля (палитра, раскладка, фото) + ТОЧНЫЕ тексты + зона под логотип слева внизу."""
     if isinstance(design, str):
         design = _DESIGN_BY_ID.get(design)
     design = design or _DESIGN_BY_ID["gold_black"]
+    if design["id"] == ISHDASIZ_BRAND_ID:
+        return build_brand_poster_prompt(data, scene=scene)
     line1, line2 = split_headline(poster_title(data))
     region = region_name(data.region_tag)
     full_place = data.address if data.address and region.lower() in data.address.lower() else ", ".join(filter(None, [data.address, region]))
@@ -764,8 +861,10 @@ def build_poster_prompt(data: VacancyData, *, scene: str | None = None, design: 
         "(avoid clunky boxy borders, heavy clip-art cards, plastic stock-photo cutouts or overcrowded micro-widgets). Generous margins, razor "
         "alignment, rich color depth and cinema contrast.",
         "",
-        "PHOTO (photorealistic editorial cinema photography): " + (f"scene — {subject}; " if subject else "") + f"profession — {poster_title(data)}. "
-        f"{design['photo']} Authentic Uzbek / Central Asian people with real natural skin texture, genuine warm expression and hands, dressed "
+        "PHOTO (photorealistic editorial cinema photography): " + (f"scene — {subject}; " if subject else "") + f"profession — {poster_title(data)}"
+        + (f" at {data.company}" if data.company else "") + ". "
+        + ("" if subject else f"{design['photo']} ")
+        + "Authentic Uzbek / Central Asian people with real natural skin texture, genuine warm expression and hands, dressed "
         "appropriately for the real job; captured on 85mm prime lens with rich natural filmic lighting and shallow depth of field.",
         "",
         "TEXT — render every string EXACTLY as given inside quotes, in Uzbek Latin, character for character (exact apostrophes, digits, spacing). "

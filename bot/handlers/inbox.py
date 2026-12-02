@@ -6,13 +6,16 @@
 Голос транскрибируется один раз."""
 from __future__ import annotations
 
+import asyncio
 import logging
+import re
+from typing import Any
 
 from aiogram import Router
 from aiogram.fsm.context import FSMContext
 from aiogram.types import Message
 
-from .. import access, cache, capture, lessons
+from .. import access, cache, capture, doc_reader, lessons
 from .. import plan as plan_mod
 from .. import emoji as pe
 from .. import finance as fin
@@ -56,6 +59,12 @@ async def _not_understood(message: Message, profile: Profile, transcript: str | 
     await screen_mod.send_ephemeral(message.bot, message.chat.id, f"{pe.CROSS} {notice}", keep_previous=True, ttl=60)
 
 
+_URL_RE = re.compile(r"https?://\S+", re.IGNORECASE)
+# Буфер альбомов (media_group_id): несколько фото, отправленных пачкой, собираем в один ход агента
+_ALBUMS: dict[str, dict[str, Any]] = {}
+_ALBUM_WAIT_S = 1.1
+
+
 MENU_WORDS = {"start", "/start", "menu", "/menu", "меню", "menyu", "главная", "bosh sahifa"}
 
 
@@ -89,6 +98,10 @@ async def route_text(
     if lessons.find_links(text):
         # 30.09: ссылка на видео/плейлист YouTube — только агент (save_video: запомнит и спросит «цель или задача?»);
         # цифры из ссылки не должны уходить в разбор трат/еды
+        if await agent.handle_command(message, state, profile, text, voice=voice):
+            return True
+    if _URL_RE.search(text) and not (vac.looks_like_vacancy(text) and access.is_owner(profile.telegram_id)):
+        # Обычные веб-ссылки идут сразу агенту (fetch_url прочтёт страницу)
         if await agent.handle_command(message, state, profile, text, voice=voice):
             return True
     # 07.10: раздел вакансий — только у владельца; у остальных текст про вакансию — обычный текст
@@ -146,6 +159,102 @@ async def handle_photo_message(message: Message, state: FSMContext, profile: Pro
     await nutrition_h.handle_photo(message, state, profile, photo=photo)
 
 
+async def _flush_album(group_id: str) -> None:
+    await asyncio.sleep(_ALBUM_WAIT_S)
+    bucket = _ALBUMS.pop(group_id, None)
+    if not bucket:
+        return
+    messages: list[Message] = bucket["messages"]
+    state: FSMContext = bucket["state"]
+    profile: Profile = bucket["profile"]
+    first = messages[0]
+    captions = [message_text(m) for m in messages if message_text(m)]
+    caption = " ".join(captions).strip()
+
+    if len(messages) == 1:
+        await handle_photo_message(first, state, profile)
+        return
+
+    await show_progress(first, profile.tr(f"⏳ Разбираю {len(messages)} фото…", f"⏳ {len(messages)} ta rasmni ko'ryapman…"))
+    photos: list[tuple[bytes, str]] = []
+    for m in messages[:6]:
+        try:
+            raw, mime, _fid = await get_photo_bytes(m)
+            photos.append((raw, mime))
+        except Exception:
+            logger.warning("album photo download failed", exc_info=True)
+    if not photos:
+        await _not_understood(first, profile)
+        return
+    intent = await services.photo_intent(profile.telegram_id)
+    text = f"(прислал альбом из {len(photos)} фото)" + (f" {caption}" if caption else "")
+    if intent:
+        text += f"\n[договорённость о фото: {intent}]"
+    ok = await agent.handle_command(first, state, profile, text, own_message=False, photos=photos)
+    for m in messages:
+        await safe_delete(m)
+    if not ok:
+        await _not_understood(first, profile)
+
+
+async def handle_document_message(message: Message, state: FSMContext, profile: Profile) -> None:
+    """Документ (PDF, Excel, Word, CSV, текст, фото-файл) → разбор через doc_reader и передача JES."""
+    doc = message.document
+    if doc is None:
+        return
+    fname = str(doc.file_name or "file")
+    mime = str(doc.mime_type or "")
+    size = int(doc.file_size or 0)
+    if size > doc_reader.MAX_PDF_BYTES:
+        await safe_delete(message)
+        await screen_mod.send_ephemeral(
+            message.bot, message.chat.id,
+            profile.tr("⚠️ Файл больше 15 МБ — пришли файл поменьше.", "⚠️ Fayl 15 MB dan katta — kichikroq fayl yuboring."),
+            ttl=30,
+        )
+        return
+
+    await show_progress(message, profile.tr(f"⏳ Читаю файл «{h(fname[:30])}»…", f"⏳ «{h(fname[:30])}» faylini o'qiyapman…"))
+    try:
+        tg_file = await message.bot.get_file(doc.file_id)
+        buf = await message.bot.download_file(str(tg_file.file_path or ""))
+        raw = buf.read()
+    except Exception:
+        logger.exception("document download failed")
+        await safe_delete(message)
+        await _not_understood(message, profile)
+        return
+
+    parsed = doc_reader.parse_document(raw, fname, mime)
+    caption = message_text(message)
+    if parsed.kind == "unsupported":
+        await safe_delete(message)
+        await send_main_menu(message, profile)
+        await screen_mod.send_ephemeral(message.bot, message.chat.id, f"⚠️ {h(parsed.summary_hint)}", ttl=45)
+        return
+
+    if parsed.kind == "image" and parsed.inline_blob:
+        text = f"[файл: {fname}]" + (f" {caption}" if caption else " (прислал изображение файлом)")
+        ok = await agent.handle_command(message, state, profile, text, photos=[parsed.inline_blob])
+    elif parsed.kind == "pdf" and parsed.inline_blob:
+        text = (
+            f"[файл: {fname}, PDF]\n"
+            + (f"Запрос пользователя: {caption}" if caption else "Проанализируй этот PDF: если это банковская выписка/чек — извлеки операции; иначе дай чёткую выжимку главного.")
+        )
+        ok = await agent.handle_command(message, state, profile, text, document=parsed.inline_blob)
+    else:
+        text = (
+            f"[файл: {fname} ({parsed.kind})]\n"
+            + (f"Запрос пользователя: {caption}\n\n" if caption else "Проанализируй содержимое файла (если это таблица/выписка операций — извлеки и предложи/запиши траты; иначе дай суть):\n\n")
+            + f"СОДЕРЖИМОЕ ФАЙЛА:\n{parsed.text}"
+        )
+        ok = await agent.handle_command(message, state, profile, text)
+
+    if not ok:
+        await safe_delete(message)
+        await _not_understood(message, profile)
+
+
 @router.message()
 async def fallback(message: Message, state: FSMContext) -> None:
     profile = await get_profile(message.from_user)
@@ -155,7 +264,20 @@ async def fallback(message: Message, state: FSMContext) -> None:
     to_plan = bool(reply and access.is_owner(profile.telegram_id) and plan_mod.is_plan_message(profile.telegram_id, reply.message_id))
 
     if message.photo:
+        if message.media_group_id:
+            gid = str(message.media_group_id)
+            bucket = _ALBUMS.get(gid)
+            if bucket is None:
+                _ALBUMS[gid] = {"messages": [message], "state": state, "profile": profile}
+                asyncio.create_task(_flush_album(gid))
+            else:
+                bucket["messages"].append(message)
+            return
         await handle_photo_message(message, state, profile)
+        return
+
+    if message.document:
+        await handle_document_message(message, state, profile)
         return
 
     if raw_text:

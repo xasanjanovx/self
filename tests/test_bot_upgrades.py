@@ -273,3 +273,141 @@ def test_show_rich_screen_uses_edit_and_falls_back_cleanly(monkeypatch):
     )
     assert mid2 == 77
     assert rich_calls and rich_calls[0][0] == "edit" and rich_calls[0][2] == 77
+
+
+def test_ishdasiz_brand_default_and_rich_channel_enabled(monkeypatch):
+    from bot import vacancy as vac
+    from bot import vacancy_feed as feed
+
+    monkeypatch.setenv("VACANCY_RICH_CHANNEL", "1")
+    monkeypatch.setenv("VACANCY_BRAND_BANNER", "1")
+    feed.reset_cache()
+    assert image_gen.BRAND_REF.exists()
+    assert feed.cfg("rich_channel") is True
+    assert feed.cfg("brand_banner") is True
+
+    data = VacancyData(
+        headline="Barista kerak",
+        intro="Zamonaviy qahvaxona jamoasiga taklif qilamiz",
+        company="RoastLab Coffee",
+        region_tag="#TOSHKENT",
+        address="Amir Temur ko'chasi",
+        salary="5 000 000 – 8 000 000 so'm",
+        schedule="08:00–17:00, 6/1",
+        requirements=["Tajriba 6 oy+"],
+        duties=["Espresso va latte tayyorlash"],
+        benefits=["Tushlik bepul"],
+        phone="+998 90 555 11 22",
+        telegram="@roastlab_hr",
+    )
+    prompt = vac.build_brand_poster_prompt(data, scene="friendly Uzbek barista pouring latte art at a sleek espresso bar")
+    assert "RoastLab Coffee" in prompt
+    assert "+998 90 555 11 22" in prompt
+    assert "NEVER copy any old text" in prompt
+    assert vac.ISHDASIZ_BRAND_ID in vac.DESIGN_LABELS
+
+
+def test_tool_router_reduces_tools_gates_owner_and_routes_pro():
+    from bot import agent_tools, tool_router
+
+    all_decls = agent_tools.declarations()
+    assert len(all_decls) >= 110
+
+    # Simple finance question -> compact focused toolset (no vacancy tools for non-owner)
+    fin_tools = tool_router.select_tools(all_decls, "сколько я потратил на еду сегодня?", is_owner=False)
+    fin_names = {d["name"] for d in fin_tools}
+    assert len(fin_tools) < len(all_decls) * 0.5
+    assert "list_finance_entries" in fin_names
+    assert "vacancy_status" not in fin_names
+
+    # Owner asking about channel gets vacancy_* tools
+    ch_tools = tool_router.select_tools(all_decls, "покажи очередь вакансий в @ishdasiz", is_owner=True)
+    ch_names = {d["name"] for d in ch_tools}
+    assert {"vacancy_status", "vacancy_list_queue", "vacancy_regenerate_banner"} <= ch_names
+
+    # Follow-up inherits recent tool names from history
+    hist = [{"role": "model", "parts": [{"functionCall": {"name": "vacancy_list_queue", "args": {}}}]}]
+    follow_names = {d["name"] for d in tool_router.select_tools(all_decls, "перерисуй вторую", history=hist, is_owner=True)}
+    assert "vacancy_list_queue" in follow_names
+
+    # Complexity routing: simple -> smart; analytical / doc / multi-photo -> pro
+    assert tool_router.choose_tier("такси 25000")[0] == "smart"
+    assert tool_router.choose_tier("проанализируй мои траты и составь стратегию экономии")[0] == "pro"
+    assert tool_router.choose_tier("что тут?", has_doc=True)[0] == "pro"
+    assert tool_router.choose_tier("разбери чеки", has_multi_photo=True)[0] == "pro"
+
+
+def test_agent_memory_persists_to_disk(tmp_path, monkeypatch):
+    from bot import agent_memory
+
+    monkeypatch.setenv("DATA_DIR", str(tmp_path))
+    msgs = [{"role": "user", "parts": [{"text": "привет"}]}, {"role": "model", "parts": [{"text": "слушаю"}]}]
+    agent_memory.save_disk_history(999, msgs)
+    loaded = agent_memory.load_disk_history(999)
+    assert loaded == msgs
+    agent_memory.clear_disk_history(999)
+    assert agent_memory.load_disk_history(999) == []
+
+
+def test_doc_reader_parses_xlsx_docx_csv_pdf_and_blocks_private_urls():
+    import io, zipfile
+    import openpyxl
+    from bot import doc_reader
+
+    # XLSX
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    ws.title = "Выписка"
+    ws.append(["Дата", "Сумма", "Описание"])
+    ws.append(["2026-12-01", "45000", "Korzinka"])
+    xbuf = io.BytesIO()
+    wb.save(xbuf)
+    p_xlsx = doc_reader.parse_document(xbuf.getvalue(), "bank.xlsx")
+    assert p_xlsx.kind == "spreadsheet" and "Korzinka" in p_xlsx.text and "45000" in p_xlsx.text
+
+    # DOCX
+    dbuf = io.BytesIO()
+    with zipfile.ZipFile(dbuf, "w") as zf:
+        zf.writestr(
+            "word/document.xml",
+            '<?xml version="1.0"?><w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">'
+            "<w:body><w:p><w:r><w:t>Договор аренды 500 USD</w:t></w:r></w:p></w:body></w:document>",
+        )
+    p_docx = doc_reader.parse_document(dbuf.getvalue(), "contract.docx")
+    assert p_docx.kind == "docx" and "Договор аренды 500 USD" in p_docx.text
+
+    # PDF -> native inline blob
+    p_pdf = doc_reader.parse_document(b"%PDF-1.4 sample", "statement.pdf", "application/pdf")
+    assert p_pdf.kind == "pdf" and p_pdf.inline_blob == (b"%PDF-1.4 sample", "application/pdf")
+
+    # SSRF block
+    res = asyncio.run(doc_reader.fetch_url_text("http://127.0.0.1:8080/secret"))
+    assert "error" in res
+
+
+def test_markdown_to_rich_html_and_cashflow_gap_alert():
+    from datetime import date
+    from bot import proactive
+
+    assert not rich_post.should_render_rich("Готово ✅")
+    long_md = (
+        "## Итоги финансов\n\n"
+        "Главный вывод: ==экономия 1 200 000 сум==.\n\n"
+        "• Еда: **450 000**\n"
+        "• Такси: **180 000**\n"
+        "• Подписки: **90 000**\n"
+        "• Остальное: **210 000**\n\n"
+        "> Совет: переведи часть в накопления сразу после зарплаты."
+    )
+    assert rich_post.should_render_rich(long_md)
+    rh = rich_post.markdown_to_rich_html(long_md)
+    assert "<img " not in rh
+    assert "<h2>" in rh and "<mark><b>экономия 1 200 000 сум</b></mark>" in rh
+    assert "<ul><li>" in rh and "<blockquote>" in rh
+
+    today = date(2026, 12, 2)
+    deadlines = [{"side": "debt", "person": "Uzum", "amount": 2_000_000, "due_date": "2026-12-05"}]
+    recurring = [{"active": True, "title": "Интернет", "amount": 200_000, "day_of_month": 6}]
+    alert = proactive.cashflow_gap_alert(1_000_000, deadlines, recurring, today, lang="ru", hour=12)
+    assert alert is not None and "1 200 000" in alert.text
+    assert proactive.cashflow_gap_alert(3_000_000, deadlines, recurring, today, lang="ru", hour=12) is None

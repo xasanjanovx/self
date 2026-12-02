@@ -128,19 +128,34 @@ def sources_line(sources: list[tuple[str, str]]) -> str:
     return f"🔗 {links}"
 
 
-async def _deliver(uid: int, card_html: str, extra: str) -> bool:
+async def _deliver(uid: int, card_html: str, extra: str, *, raw_body: str = "", title: str = "") -> bool:
     from aiogram.types import LinkPreviewOptions
 
+    from . import rich_post
+    from . import screen as screen_mod
     from .context import bot_instance
 
     try:
         bot = bot_instance()
     except Exception:
         return False
+
+    # Пробуем отправить справку как красивую Rich-статью (без фото, крупные заголовки, без нарезки на 4096)
+    token = getattr(bot, "token", None)
+    if raw_body and isinstance(token, str) and ":" in token and len(raw_body) <= 14_000:
+        try:
+            rich_html = rich_post.markdown_to_rich_html(raw_body, title=title or None, footer_html=extra)
+            res = await rich_post.send_rich_message(token, uid, rich_html)
+            mid = int(res.get("message_id") or 0)
+            if mid:
+                screen_mod.track_sent(uid, mid)
+                return True
+        except Exception:
+            logger.debug("research: Rich delivery failed — fallback to HTML chunks", exc_info=True)
+
     parts = chunks(card_html)
     if extra:
         parts.append(extra)
-    from . import screen as screen_mod
 
     for part in parts:
         try:
@@ -238,7 +253,7 @@ async def _build(ctx: ToolContext, kind: str, query: str, custom: str, language:
         return {"ok": False, "public": False,
                 "note": "Это не публичная личность — открытых данных нет, а досье на частных людей не собираю. Скажи это одной фразой "
                         "и предложи: если он расскажет, что знает сам, помогу придумать шутку или розыгрыш. Известного человека — по имени и фамилии."}
-    sent = await _deliver(ctx.uid, to_html(body or brief), sources_line(sources))
+    sent = await _deliver(ctx.uid, to_html(body or brief), sources_line(sources), raw_body=body or brief, title=query)
     session_memory.set_topic(ctx.uid, f"{KINDS[kind]}: {query}")
     if not sent:
         return {"ok": True, "sent_to_chat": False, "brief": brief,

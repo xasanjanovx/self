@@ -31,6 +31,7 @@ ASPECT = "3:2"                        # как референсы: 1536×1024 �
 IMAGE_SIZE = "2K"                     # крупнее — мелкий текст и иконки чётче (Telegram потом сам уменьшит)
 LOGO_LIGHT = Path(__file__).parent / "assets" / "ishdasiz_logo_light.png"   # для тёмных фонов
 LOGO_NAVY = Path(__file__).parent / "assets" / "ishdasiz_logo_navy.png"     # для светлых (scripts/make_logo.py)
+BRAND_REF = Path(__file__).parent / "assets" / "ishdasiz_brand_ref.jpg"     # фирменный референс ISHDASIZ (Пример 1/3)
 LIGHT_BACKGROUND = 123                # средняя яркость фона под буквами; выше — тёмно-синий логотип (середина между яркостью светлого ≈215 и синего ≈32)
 LOGO_WIDTH_SHARE = 0.27               # ширина логотипа — доля ширины картинки
 LOGO_MARGIN_SHARE = 0.03              # отступ от левого и нижнего края
@@ -64,14 +65,25 @@ def _extract(data: dict[str, Any]) -> bytes | None:
     return None
 
 
-def _payload(prompt: str, aspect: str = "", size: str | None = None) -> dict[str, Any]:
+def _payload(
+    prompt: str,
+    aspect: str = "",
+    size: str | None = None,
+    *,
+    ref_image: bytes | None = None,
+    ref_mime: str = "image/jpeg",
+) -> dict[str, Any]:
     config: dict[str, Any] = {"aspectRatio": aspect or ASPECT}
     if size is None:
         size = IMAGE_SIZE
     if size:
         config["imageSize"] = size
+    parts: list[dict[str, Any]] = []
+    if ref_image:
+        parts.append({"inline_data": {"mime_type": ref_mime, "data": base64.b64encode(ref_image).decode()}})
+    parts.append({"text": prompt})
     return {
-        "contents": [{"role": "user", "parts": [{"text": prompt}]}],
+        "contents": [{"role": "user", "parts": parts}],
         "generationConfig": {"responseModalities": ["IMAGE"], "imageConfig": config},
     }
 
@@ -97,18 +109,32 @@ async def _try(client: Any, url: str, headers: dict[str, str], payload: dict[str
     return status, None, text
 
 
-async def generate(prompt: str, *, client: Any | None = None, models: tuple[str, ...] | None = None, aspect: str = "",
-                   size: str | None = None) -> tuple[bytes, str]:
-    """Картинка по промпту через Vertex → (байты как пришли от модели, имя модели). Бросает ImageError, если не вышло."""
+async def generate(
+    prompt: str,
+    *,
+    client: Any | None = None,
+    models: tuple[str, ...] | None = None,
+    aspect: str = "",
+    size: str | None = None,
+    ref_image: bytes | None = None,
+    ref_mime: str = "image/jpeg",
+) -> tuple[bytes, str]:
+    """Картинка по промпту (и опциональному референсу) через Vertex → (байты, имя модели). Бросает ImageError, если не вышло."""
     if not gcloud.vertex_key():
         raise ImageError("нет VERTEX_API_KEY — картинки только через Vertex AI")
     client = client or _http()
     errors: list[str] = []
     for model in models or MODELS:
-        status, data, text = await _try(client, gcloud.url(model, "generateContent"), gcloud.headers(), _payload(prompt, aspect, size))
+        status, data, text = await _try(
+            client, gcloud.url(model, "generateContent"), gcloud.headers(),
+            _payload(prompt, aspect, size, ref_image=ref_image, ref_mime=ref_mime),
+        )
         if status == 400 and "size" in text.lower() and (size is None and IMAGE_SIZE or size):
             # эта модель размера не знает — тот же запрос без imageSize
-            status, data, text = await _try(client, gcloud.url(model, "generateContent"), gcloud.headers(), _payload(prompt, aspect, ""))
+            status, data, text = await _try(
+                client, gcloud.url(model, "generateContent"), gcloud.headers(),
+                _payload(prompt, aspect, "", ref_image=ref_image, ref_mime=ref_mime),
+            )
         if data is not None:
             image = _extract(data)
             if image:
@@ -120,6 +146,18 @@ async def generate(prompt: str, *, client: Any | None = None, models: tuple[str,
         if status in {401, 403}:   # ключ не пускают — вторая модель не поможет
             raise ImageError("Vertex не пускает ключ: " + errors[-1])
     raise ImageError("; ".join(errors)[:400])
+
+
+async def edit_image(
+    image: bytes,
+    instruction: str,
+    *,
+    mime_type: str = "image/jpeg",
+    aspect: str = "",
+) -> tuple[bytes, str]:
+    """Редактирование/улучшение присланного пользователем фото через Nano Banana 2.1."""
+    raw, model = await generate(instruction, ref_image=image, ref_mime=mime_type, aspect=aspect or ASPECT)
+    return normalize_for_telegram(raw), model
 
 
 def normalize_for_telegram(image: bytes, *, max_side: int = 2048, max_bytes: int = 4_500_000) -> bytes:
@@ -187,10 +225,14 @@ def add_logo(image: bytes, *, logo_path: Path | None = None) -> bytes:
 
 ATTEMPTS = 3                          # столько раз перерисовываем, если проверка баннера не прошла
 _INSPECT_PROMPT = (
-    "Это рекламный баннер вакансии. Прочитай ВЕСЬ текст на нём дословно, ничего не исправляя и не додумывая. "
-    'Ответь ТОЛЬКО JSON: {"lines":["строка 1","строка 2"],"text_in_bottom_left":false}. '
-    "text_in_bottom_left — true, только если в левом нижнем углу (левая треть ширины, нижние 20% высоты) есть текст, цифры, значок, "
-    "иконка или часть карточки с содержимым. Пустая плашка, градиент, полоса или простой фон — это false."
+    "Это рекламный баннер вакансии. Прочитай ВЕСЬ текст на нём дословно, ничего не исправляя и не додумывая, "
+    "и проверь, соответствует ли фотография на баннере указанной профессии и сфере компании.\n"
+    'Ответь ТОЛЬКО JSON: {"lines":["строка 1","строка 2"],"text_in_bottom_left":false,"photo_matches_job":true,"photo_issue":""}.\n'
+    "- text_in_bottom_left: true, только если в левом нижнем углу (левая треть ширины, нижние 20% высоты) есть текст, цифры, значок, "
+    "иконка или часть карточки с содержимым. Пустая плашка, градиент, полоса или простой фон — это false.\n"
+    "- photo_matches_job: false, если на фото изображена явно ЧУЖАЯ профессия/среда (например, автомеханик или диски машин для офисной/IT/поварской вакансии, "
+    "или врач для продавца); true — если фото подходит по смыслу профессии и компании.\n"
+    "- photo_issue: коротко (3–8 слов по-русски), что не так с фото, если photo_matches_job=false; иначе пустая строка."
 )
 
 
@@ -206,10 +248,10 @@ def _salary_numbers(salary: str | None) -> list[str]:
     return [d for chunk in re.findall(r"\d[\d\s.,]*\d", salary or "") if len(d := re.sub(r"\D", "", chunk)) >= 4]
 
 
-async def inspect(raw: bytes, data: VacancyData) -> tuple[bool | None, str]:
-    """Нейросеть (Vertex) читает текст с готового баннера: телефон, сумма зарплаты и слова заголовка должны совпасть до буквы, а угол под логотип —
-    быть пустым. Модель путает цифры («4 000 010») и садит текст в угол, поэтому неточный баннер без перерисовки не отпускаем.
-    → (True, "") всё сошлось | (False, причина) | (None, "") проверить не вышло (лимит Vertex): баннер уйдёт с предупреждением."""
+async def inspect(raw: bytes, data: VacancyData, *, expect_empty_corner: bool = True) -> tuple[bool | None, str]:
+    """Нейросеть (Vertex) читает текст с готового баннера и сверяет фото:
+    телефон, сумма зарплаты, заголовок и соответствие фото профессии должны совпасть.
+    → (True, "") всё сошлось | (False, причина) | (None, "") проверить не вышло."""
     from PIL import Image
 
     from .ai import extract_json, vertex_only
@@ -218,7 +260,11 @@ async def inspect(raw: bytes, data: VacancyData) -> tuple[bool | None, str]:
     answer = None
     buf = BytesIO()
     Image.open(BytesIO(raw)).convert("RGB").save(buf, "JPEG", quality=85)
-    parts = [{"inline_data": {"mime_type": "image/jpeg", "data": base64.b64encode(buf.getvalue()).decode()}}, {"text": _INSPECT_PROMPT}]
+    job_hint = f"\nОЖИДАЕМАЯ ВАКАНСИЯ: {data.headline}" + (f" ({data.company})" if data.company else "")
+    parts = [
+        {"inline_data": {"mime_type": "image/jpeg", "data": base64.b64encode(buf.getvalue()).decode()}},
+        {"text": _INSPECT_PROMPT + job_hint},
+    ]
     for attempt in (1, 2, 3):
         try:
             with vertex_only():
@@ -233,8 +279,11 @@ async def inspect(raw: bytes, data: VacancyData) -> tuple[bool | None, str]:
     if answer is None:
         return None, ""
     problems = []
-    if answer.get("text_in_bottom_left"):
+    if expect_empty_corner and answer.get("text_in_bottom_left"):
         problems.append("в левом нижнем углу есть текст — там ляжет логотип")
+    if answer.get("photo_matches_job") is False:
+        issue = str(answer.get("photo_issue") or "").strip()
+        problems.append(f"фото не подходит к вакансии ({issue})" if issue else "фото на баннере не подходит к профессии")
     seen = re.sub(r"\D", "", " ".join(str(x) for x in answer.get("lines") or []))
     first_phone = re.sub(r"\D", "", (data.phone or "").split("|")[0])[-9:]
     if len(first_phone) == 9 and first_phone not in seen:
@@ -242,6 +291,11 @@ async def inspect(raw: bytes, data: VacancyData) -> tuple[bool | None, str]:
     if any(number not in seen for number in _salary_numbers(data.short_salary or data.salary)):   # сверяем то, что нарисовано
         problems.append("сумма зарплаты на картинке не совпала с вакансией")
     spoken = " ".join(str(x) for x in answer.get("lines") or []).upper()
+    # Защита от утечки текста из референсного шаблона (Premio Avtotuning / 990084444)
+    if "PREMIO" in spoken and "PREMIO" not in (data.company or "").upper() and "PREMIO" not in (data.headline or "").upper():
+        problems.append("на баннере остался чужой текст из шаблона (Premio)")
+    if "990084444" in seen and first_phone != "990084444":
+        problems.append("на баннере остался чужой телефон из шаблона")
     expected = vac.poster_title(data).upper()
     stutter = re.search(r"\b([A-ZА-ЯЁ]{3,})\s+\1\b", spoken)
     if stutter and f"{stutter.group(1)} {stutter.group(1)}" not in expected:     # «SEH SEH»: модель задвоила слово
@@ -253,9 +307,57 @@ async def inspect(raw: bytes, data: VacancyData) -> tuple[bool | None, str]:
     return not problems, "; ".join(problems)
 
 
+async def vacancy_brand_image(
+    data: VacancyData,
+    scene: str | None = None,
+    *,
+    variation: int = 0,
+    extra_note: str | None = None,
+) -> Banner:
+    """Флагманский фирменный баннер ISHDASIZ (Пример 1/3, 3:2 Telegram):
+    ИИ-арт-директор (100% точная сцена под профессию) → Nano Banana 2.1 с референсом BRAND_REF →
+    автопроверка текста, цифр и соответствия фото профессии → сжатие под Telegram (без дубля логотипа)."""
+    planned_scene = scene
+    if not planned_scene or len(planned_scene.strip()) < 35 or extra_note:
+        try:
+            from .context import ai
+
+            planned_scene = await ai.plan_vacancy_scene(data, extra_note=extra_note)
+        except Exception:
+            planned_scene = scene or data.image_prompt
+
+    ref_bytes = BRAND_REF.read_bytes() if BRAND_REF.exists() else None
+    raw, ok, why = b"", False, ""
+    for attempt in range(1, ATTEMPTS + 1):
+        prompt = vac.build_brand_poster_prompt(
+            data, scene=planned_scene, variation=variation + attempt - 1, extra_note=extra_note,
+        )
+        raw, model = await generate(prompt, ref_image=ref_bytes)
+        ok, why = await inspect(raw, data, expect_empty_corner=False)
+        logger.info("image_gen: %s [ishdasiz_brand], попытка %d: %s", model, attempt, {True: "принят", None: "не проверен"}.get(ok, why))
+        if ok is not False:
+            break
+
+    try:
+        final = await asyncio.to_thread(normalize_for_telegram, raw)
+    except Exception:
+        final = raw
+
+    if ok is None:
+        warning = "⚠️ Текст на картинке не удалось проверить автоматически: сверь телефон и сумму. Если неверно — «Другая картинка»."
+    elif ok is False:
+        warning = f"⚠️ Проверь картинку: {why}. Если неверно — «Другая картинка»."
+    else:
+        warning = None
+    return Banner(final, warning, vac.ISHDASIZ_BRAND_ID)
+
+
 async def vacancy_image(data: VacancyData, scene: str | None = None, *, design: dict | str | None = None) -> Banner:
     """Готовый баннер для поста: модель (с текстом вакансии) → проверка → логотип. До ATTEMPTS попыток; не вышло чисто —
     отдаём последнюю с предупреждением. Бросает ImageError, если Vertex картинку не дал вовсе."""
+    design_id = design if isinstance(design, str) else (design or {}).get("id", "")
+    if design_id == vac.ISHDASIZ_BRAND_ID:
+        return await vacancy_brand_image(data, scene)
     prompt = build_prompt(data, scene, design)
     raw, ok, why = b"", False, ""
     for attempt in range(1, ATTEMPTS + 1):
@@ -281,7 +383,10 @@ async def vacancy_image(data: VacancyData, scene: str | None = None, *, design: 
         warning = f"⚠️ Проверь картинку: {why}. Если неверно — «Другая картинка»."
     else:
         warning = None
-    return Banner(final, warning, design if isinstance(design, str) else (design or {}).get("id", ""))
+    return Banner(final, warning, design_id)
 
 
-__all__ = ["vacancy_image", "inspect", "generate", "add_logo", "normalize_for_telegram", "build_prompt", "Banner", "ImageError", "MODELS"]
+__all__ = [
+    "vacancy_image", "vacancy_brand_image", "inspect", "generate", "edit_image", "add_logo",
+    "normalize_for_telegram", "build_prompt", "Banner", "ImageError", "MODELS", "BRAND_REF",
+]

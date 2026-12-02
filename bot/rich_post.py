@@ -246,4 +246,117 @@ async def send_rich_vacancy(
     return ([mid] if mid else []), fid, mid
 
 
-__all__ = ["format_vacancy_rich_html", "send_rich_message", "edit_rich_message", "send_rich_vacancy"]
+def should_render_rich(text: str) -> bool:
+    """Определить, стоит ли показывать ответ JES в красивом Rich-стиле статьи (без фото):
+    короткие ответы и подтверждения остаются обычными и мгновенными; длинные структурированные
+    разборы, аналитика, планы и справки — оформляются как аккуратная статья с крупными заголовками."""
+    clean = (text or "").strip()
+    if len(clean) < 140:
+        return False
+    if len(clean) >= 420:
+        return True
+    lines = [ln.strip() for ln in clean.splitlines() if ln.strip()]
+    has_heading = any(ln.startswith(("# ", "## ", "### ")) for ln in lines)
+    bullet_count = sum(1 for ln in lines if ln.startswith(("• ", "- ", "* ")) or re.match(r"^\d+\.\s+", ln))
+    return has_heading or bullet_count >= 4 or (len(clean) >= 280 and "\n\n" in clean)
+
+
+def _inline_rich(text: str) -> str:
+    """Безопасное инлайн-форматирование текста в Rich HTML: **жирный**, *курсив*, `код`, ==подсветка==."""
+    s = html.escape(text, quote=False)
+    s = re.sub(r"`([^`\n]+)`", r"<code>\1</code>", s)
+    s = re.sub(r"==([^=\n]+)==", r"<mark><b>\1</b></mark>", s)
+    s = re.sub(r"\*\*([^\n*](?:.*?[^\n*])?)\*\*", r"<b>\1</b>", s)
+    s = re.sub(r"(?<!\*)\*([^*\n]+)\*(?!\*)", r"<i>\1</i>", s)
+    return s
+
+
+def markdown_to_rich_html(text: str, *, title: str | None = None, footer_html: str = "") -> str:
+    """Преобразовать структурированный ответ агента/справки в чистый Telegram Rich Article HTML (без фото)."""
+    blocks: list[str] = []
+    if title:
+        blocks.append(f"<h1>{_inline_rich(title.strip())}</h1>")
+
+    raw_lines = (text or "").replace("\r\n", "\n").split("\n")
+    ul_buf: list[str] = []
+    ol_buf: list[str] = []
+    quote_buf: list[str] = []
+    para_buf: list[str] = []
+    used_h1 = bool(title)
+
+    def _flush() -> None:
+        if ul_buf:
+            blocks.append("<ul>" + "".join(f"<li>{_inline_rich(x)}</li>" for x in ul_buf) + "</ul>")
+            ul_buf.clear()
+        if ol_buf:
+            blocks.append("<ol>" + "".join(f"<li>{_inline_rich(x)}</li>" for x in ol_buf) + "</ol>")
+            ol_buf.clear()
+        if quote_buf:
+            blocks.append("<blockquote>" + "<br>".join(_inline_rich(x) for x in quote_buf) + "</blockquote>")
+            quote_buf.clear()
+        if para_buf:
+            blocks.append("<p>" + "<br>".join(_inline_rich(x) for x in para_buf) + "</p>")
+            para_buf.clear()
+
+    for line in raw_lines:
+        s = line.strip()
+        if not s:
+            _flush()
+            continue
+        if s in {"---", "***", "___"}:
+            _flush()
+            blocks.append("<hr/>")
+            continue
+        m_h = re.match(r"^(#{1,3})\s+(.+)$", s)
+        if m_h:
+            _flush()
+            lvl = len(m_h.group(1))
+            tag = "h1" if (lvl == 1 and not used_h1) else ("h2" if lvl <= 2 else "h3")
+            if tag == "h1":
+                used_h1 = True
+            blocks.append(f"<{tag}>{_inline_rich(m_h.group(2).strip())}</{tag}>")
+            continue
+        # Строка вида «**Заголовок раздела**» или «📊 **Итог недели**» — делаем красивым подзаголовком
+        m_bold_head = re.match(r"^([^\w\s]{1,3}\s*)?\*\*([^*\n]{3,75})\*\*:?$", s)
+        if m_bold_head and not ul_buf and not ol_buf and not para_buf:
+            _flush()
+            prefix = (m_bold_head.group(1) or "").strip()
+            head_txt = (f"{prefix} " if prefix else "") + m_bold_head.group(2).strip()
+            tag = "h1" if not used_h1 and not blocks else "h3"
+            if tag == "h1":
+                used_h1 = True
+            blocks.append(f"<{tag}>{_inline_rich(head_txt)}</{tag}>")
+            continue
+        if s.startswith("> "):
+            if not quote_buf:
+                _flush()
+            quote_buf.append(s[2:].strip())
+            continue
+        m_ul = re.match(r"^(?:•|-|\*)\s+(.+)$", s)
+        if m_ul:
+            if not ul_buf:
+                _flush()
+            ul_buf.append(m_ul.group(1).strip())
+            continue
+        m_ol = re.match(r"^\d+[.)]\s+(.+)$", s)
+        if m_ol:
+            if not ol_buf:
+                _flush()
+            ol_buf.append(m_ol.group(1).strip())
+            continue
+        if ul_buf or ol_buf or quote_buf:
+            _flush()
+        para_buf.append(s)
+
+    _flush()
+    if footer_html:
+        blocks.append("<hr/>")
+        blocks.append(f"<footer>{footer_html}</footer>")
+    out = "\n".join(blocks) or f"<p>{_inline_rich(text)}</p>"
+    return pe.premiumize(out) or out
+
+
+__all__ = [
+    "format_vacancy_rich_html", "send_rich_message", "edit_rich_message", "send_rich_vacancy",
+    "should_render_rich", "markdown_to_rich_html",
+]

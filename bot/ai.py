@@ -79,8 +79,10 @@ def reload_free_key() -> None:
     _saved_free_key = None
     _free_paused_until = 0.0
 FREE_PAUSE_S = 3600.0          # бесплатный ответил «лимит» — час идём через платный
-# 28.09: умнее — Flash, а не Flash-Lite. 3.8 Flash на его бесплатном ключе работает (проверено), быстрее и умнее 3.5 Flash
-FREE_SMART_MODEL = (_os.getenv("GEMINI_FREE_MODEL") or "gemini-3.8-flash").strip()
+# Быстрая и умная Flash-модель + флагманская Pro-модель (подключается на сложные задачи, пока активен бонус $300)
+FREE_SMART_MODEL = (_os.getenv("GEMINI_FREE_MODEL") or "gemini-3-flash-preview").strip()
+PRO_MODEL = (_os.getenv("GEMINI_PRO_MODEL") or "gemini-3.1-pro-preview").strip()
+PRO_BONUS_MIN_USD = 5.0  # ниже $5 остатка бонуса — автоматически возвращаемся на Flash, чтобы не тронуть $30 депозит
 # None — бесплатный ключ не использовать; "" — той же моделью; "имя" — этой (умной) моделью через бесплатный ключ
 _free_mode: _cv.ContextVar[str | None] = _cv.ContextVar("gemini_free", default=None)
 # какой моделью уже начат этот ход агента: «подписи размышлений» модели в истории хода другой модели не подходят —
@@ -104,7 +106,7 @@ _free_paused_until = 0.0
 _free_tts_paused_until = 0.0      # бесплатный ключ не дал озвучку — час озвучиваем платным
 _free_smart_blocked_until = 0.0   # умная модель на бесплатном уровне недоступна / её лимит кончился — до этого времени не пробуем
 # 28.09: 3.8/3.7 Flash не принимают thinkingLevel «minimal» (400) — им «low»; новые такие модели запоминаются по ответу
-_NO_MINIMAL: set[str] = {"gemini-3.8-flash", "gemini-3.7-flash"}
+_NO_MINIMAL: set[str] = {"gemini-3.8-flash", "gemini-3.7-flash", "gemini-3.1-pro-preview", "gemini-3-pro-preview"}
 
 
 def _free_pause(body: str) -> float:
@@ -124,6 +126,32 @@ def _adapt(model: str, payload: dict[str, Any]) -> dict[str, Any]:
     if model in _NO_MINIMAL and str(tc.get("thinkingLevel") or "").lower() == "minimal":
         return {**payload, "generationConfig": {**gc, "thinkingConfig": {**tc, "thinkingLevel": "low"}}}
     return payload
+
+
+def bonus_pro_allowed() -> bool:
+    """Можно ли подключать Pro-модель на сложные задачи: только пока работает Vertex AI,
+    бонусные $300 не истекли и в запасе > $5, а депозит $30 не затронут."""
+    if not gcloud.active():
+        return False
+    try:
+        st = billing.gcp_full_status()
+        bonus = st.get("bonus") or {}
+        dep = st.get("deposit") or {}
+        if st.get("guard_triggered") or dep.get("started") or bonus.get("expired"):
+            return False
+        return float(bonus.get("left_usd") or 0.0) > PRO_BONUS_MIN_USD
+    except Exception:
+        return False
+
+
+def pro_model() -> str:
+    """Флагманская Pro-модель при активном бонусе, иначе умная Flash."""
+    return PRO_MODEL if bonus_pro_allowed() else smart_model()
+
+
+def use_pro() -> _cv.Token:
+    """Переключить текущий ход агента на Pro-модель (если активен бонус $300)."""
+    return _smart_turn.set(pro_model())
 
 
 def smart_model() -> str:
@@ -391,9 +419,11 @@ def _output_cap(model: str, max_tokens: int, tc: dict[str, Any] | None) -> int:
 
 
 _VERTEX_FALLBACKS: dict[str, tuple[str, ...]] = {
-    "gemini-3.8-flash": ("gemini-2.5-flash", "gemini-3.5-flash-lite"),
-    "gemini-3.1-pro-preview": ("gemini-3.8-flash", "gemini-2.5-flash"),
-    "gemini-2.5-pro": ("gemini-3.8-flash", "gemini-2.5-flash"),
+    "gemini-3.1-pro-preview": ("gemini-2.5-pro", "gemini-3-flash-preview", "gemini-2.5-flash"),
+    "gemini-2.5-pro": ("gemini-3-flash-preview", "gemini-2.5-flash"),
+    "gemini-3-flash-preview": ("gemini-2.5-flash",),
+    "gemini-3.8-flash": ("gemini-3-flash-preview", "gemini-2.5-flash"),
+    "gemini-2.5-flash": ("gemini-3-flash-preview",),
     "gemini-3.5-flash-lite": ("gemini-2.5-flash",),
 }
 
@@ -1272,8 +1302,10 @@ class AIService:
             "«Bonuslar», «Hujjatlar»). ЗАПРЕЩЕНО сваливать факты в безымянный раздел «Qo'shimcha ma'lumotlar».\n"
             "- phone: ВСЕ телефоны через « | » (например «+998901112233 | +998935556677») или null.\n"
             "- telegram: @username или ссылка t.me для связи или null.\n"
-            "- image_prompt: ОЧЕНЬ короткое описание фона картинки НА РУССКОМ (до 7 слов, без точки): место и люди по профессии, "
-            "например «современный колл-центр, улыбающиеся операторы в гарнитурах». Без текста, телефонов, зарплат, компаний.\n"
+            "- image_prompt: точное описание реальной фотосцены НА АНГЛИЙСКОМ (10–22 слова, без точки): конкретная профессия, "
+            "отрасль компании, реальные предметы/инструменты/продукция в кадре, одежда и пол/возраст (если указаны в требованиях), "
+            "например «friendly Uzbek male auto-parts salesman in navy workwear inspecting a car part beside alloy rims in a modern auto-tuning shop». "
+            "Без текста, телефонов, зарплат и логотипов.\n"
             "- КОРОТКИЕ ТЕКСТЫ ДЛЯ КРУПНОГО ПЛАКАТА (на узбекской латинице, без многоточий и без обрезанных слов, только факты из вакансии): "
             "short_title — 2–4 слова: должность + «kerak» (например «Barista kerak», «Sotuvchi-konsultant kerak», «Seh nazoratchisi kerak»); "
             "short_salary — сумма коротко («4 000 000 so'mdan», «3–11 mln so'm», «400–800$»), без пояснений в скобках; "
@@ -1339,3 +1371,48 @@ class AIService:
             short_place=_clean_text(data.get("short_place"), max_len=44),
             short_perks=_clean_list(data.get("short_perks"), max_items=4, max_len=28),
         )
+
+    async def plan_vacancy_scene(self, data: VacancyData, *, extra_note: str | None = None) -> str:
+        """ИИ-арт-директор: читает ВСЮ вакансию (компания, сфера, обязанности, требования) и пишет 100% точный
+        визуальный бриф фотосцены на английском для Nano Banana 2.1 (чтобы фото ВСЕГДА соответствовало профессии)."""
+        facts = [f"Headline: {data.headline}"]
+        if data.company:
+            facts.append(f"Company: {data.company}")
+        if data.intro:
+            facts.append(f"About: {data.intro}")
+        if data.duties:
+            facts.append("Duties: " + "; ".join(data.duties[:5]))
+        if data.requirements:
+            facts.append("Requirements: " + "; ".join(data.requirements[:5]))
+        if data.address:
+            facts.append(f"Location: {data.address}")
+        if extra_note:
+            facts.append(f"Owner explicit visual request: {extra_note}")
+        prompt = (
+            "You are a flagship commercial photography Art Director for an Uzbekistan Telegram jobs channel.\n"
+            "Write ONE vivid, hyper-specific photorealistic scene description in English (2–3 sentences, max 55 words) "
+            "for the right-side photo window of a job vacancy banner.\n"
+            "STRICT RULES:\n"
+            "- Match the EXACT industry, company niche, real products/equipment/workspace, and role from the vacancy facts.\n"
+            "- Respect any gender/age requirement if stated (otherwise depict a confident, friendly Uzbek / Central Asian professional in natural attire for that role).\n"
+            "- Show concrete authentic environment details (e.g. alloy wheels & batteries for auto-tuning shop; espresso machine & coffee bar for barista; "
+            "sewing workshop for tailor; modern glass Tashkent IT office with laptop for B2B manager; pharmacy shelves for pharmacist).\n"
+            "- NO text, NO logos, NO overlays, NO watermarks — describe ONLY the real photograph subject, action, attire, background, and natural cinematic lighting.\n\n"
+            + "\n".join(facts)
+        )
+        try:
+            with vertex_only():
+                out = await self.generate(
+                    [{"text": prompt}],
+                    model=smart_model(),
+                    temperature=0.35,
+                    json_mode=False,
+                    thinking_budget=0,
+                    max_tokens=220,
+                )
+            cleaned = re.sub(r"\s+", " ", (out or "").strip()).strip('"\'')
+            if len(cleaned) >= 15:
+                return cleaned[:420]
+        except Exception as exc:
+            logger.warning("plan_vacancy_scene failed: %s", exc)
+        return (data.image_prompt or f"authentic Uzbek specialist working as {data.headline}").strip()

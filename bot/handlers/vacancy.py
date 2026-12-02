@@ -100,8 +100,14 @@ def _card_markup(contact_url: str | None, regen: int, *, can_publish: bool = Tru
 
 
 async def _draw(state_data: dict, *, again: bool = False) -> image_gen.Banner:
-    """Баннер для оформленной вакансии: дизайн по профессии, не из последних; «другой дизайн» — не тот же."""
+    """Баннер для оформленной вакансии: при brand_banner=True — фирменный стиль ISHDASIZ (Пример 1/3) с ИИ-арт-директором."""
     data = feed.data_from_dict(state_data["vacancy_data"])
+    if feed.cfg("brand_banner"):
+        banner = await image_gen.vacancy_brand_image(
+            data, state_data.get("vacancy_scene"), variation=int(state_data.get("vacancy_regen") or 0),
+        )
+        feed.note_design(banner.design or vac.ISHDASIZ_BRAND_ID)
+        return banner
     recent = ([state_data["vacancy_design"]] if again and state_data.get("vacancy_design") else []) + feed.recent_designs()
     design = vac.pick_design(data, state_data.get("vacancy_scene"), recent=recent, seed=f"m:{time.time()}", allowed=feed.allowed_designs())
     banner = await image_gen.vacancy_image(data, state_data.get("vacancy_scene"), design=design)

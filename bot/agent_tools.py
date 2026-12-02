@@ -46,6 +46,8 @@ class ToolContext:
     calls: list[str] = field(default_factory=list)  # имена вызванных инструментов (для логов)
     # точный ответ, посчитанный кодом (бухгалтер долгов): если модель в ответе назовёт другие суммы — покажем его
     fixed_reply: str | None = None
+    # фото из текущего хода (для edit_image и работы с альбомами)
+    photos: list[tuple[bytes, str]] = field(default_factory=list)
 
     @property
     def uid(self) -> int:
@@ -1152,5 +1154,7 @@ from . import agent_tools_plan  # noqa: E402,F401  — план дня, мече
 from . import agent_tools_home  # noqa: E402,F401  — умный дом: свет, ТВ, кондиционер голосом (bot/smarthome.py)
 from . import agent_tools_watch  # noqa: E402,F401  — часы Amazfit: пульс, сон, шаги, стресс (bot/watch.py)
 from . import agent_tools_research  # noqa: E402,F401  — подробная справка из интернета в чат: фильм, книга, известный человек (research)
+from . import agent_tools_vacancy  # noqa: E402,F401  — управление каналом @ishdasiz из чата (только владелец)
+from . import agent_tools_media  # noqa: E402,F401  — fetch_url, generate_image, edit_image, cashflow_radar, draft_message
 
 __all__ = ["ToolContext", "Tool", "TOOLS", "declarations", "run", "snapshot", "filter_entries", "entry_view", "parse_day"]

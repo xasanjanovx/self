@@ -303,15 +303,24 @@ def _read_image(cid: str) -> bytes | None:
         return None
 
 
-async def _make_image(cand: dict[str, Any], *, again: bool = False) -> tuple[bytes | None, str | None]:
+async def _make_image(cand: dict[str, Any], *, again: bool = False, extra_note: str | None = None) -> tuple[bytes | None, str | None]:
     """→ (картинка или None, предупреждение, если проверка баннера не прошла и после перерисовок).
-    Дизайн каждый раз другой (vacancy.pick_design: по профессии, но не из последних); «Другая картинка» — ещё и другой дизайн."""
+    Если включён `brand_banner` (продакшн @ishdasiz) — рисует фирменный стиль ISHDASIZ (Пример 1/3) с ИИ-арт-директором."""
     data = feed.data_from_dict(cand["data"])
-    recent = ([cand["design"]] if again and cand.get("design") else []) + feed.recent_designs()
-    design = vac.pick_design(data, cand.get("scene"), recent=recent, seed=f"{cand['id']}:{cand.get('regen', 0)}",
-                             allowed=feed.allowed_designs())
+    use_brand = bool(feed.cfg("brand_banner")) or bool(extra_note)
+    design = {"id": vac.ISHDASIZ_BRAND_ID} if use_brand else vac.pick_design(
+        data, cand.get("scene"),
+        recent=([cand["design"]] if again and cand.get("design") else []) + feed.recent_designs(),
+        seed=f"{cand['id']}:{cand.get('regen', 0)}",
+        allowed=feed.allowed_designs(),
+    )
     try:
-        banner = await image_gen.vacancy_image(data, cand.get("scene"), design=design)
+        if use_brand:
+            banner = await image_gen.vacancy_brand_image(
+                data, cand.get("scene"), variation=int(cand.get("regen") or 0), extra_note=extra_note,
+            )
+        else:
+            banner = await image_gen.vacancy_image(data, cand.get("scene"), design=design)
     except image_gen.ImageError as exc:
         logger.warning("vacancy_feed: картинка %s не вышла: %s", cand["id"], exc)
         return None, None

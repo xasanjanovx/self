@@ -511,11 +511,25 @@ AD_CATEGORIES = {
 }
 
 
+def _env_flag(name: str, default: bool = False) -> bool:
+    import os
+
+    raw = (os.getenv(name) or "").strip().lower()
+    if not raw:
+        return default
+    return raw in {"1", "true", "yes", "on"}
+
+
 def _defaults() -> dict[str, Any]:
     # режима «сам размещает» нет: он потребовал, чтобы каждый пост спрашивали у него; картинка — всегда (фото обязательно с текстом)
-    return {"window_from": SEND_FROM, "window_to": SEND_TO, "gap_min": 90, "card_gap_min": 120, "protect_hours": PROTECT_MIN_HOURS,
-            "require_salary": REQUIRE_SALARY, "rich_channel": False, "off_designs": [], "ads_on": True, "ads_mode": "delete",
-            "ads_cats": {"credit": True, "bank": False, "bets": True, "insure": True}}
+    return {
+        "window_from": SEND_FROM, "window_to": SEND_TO, "gap_min": 90, "card_gap_min": 120,
+        "protect_hours": PROTECT_MIN_HOURS, "require_salary": REQUIRE_SALARY,
+        "rich_channel": _env_flag("VACANCY_RICH_CHANNEL", False),
+        "brand_banner": _env_flag("VACANCY_BRAND_BANNER", False),
+        "off_designs": [], "ads_on": True, "ads_mode": "delete",
+        "ads_cats": {"credit": True, "bank": False, "bets": True, "insure": True},
+    }
 
 
 def cfg(key: str) -> Any:

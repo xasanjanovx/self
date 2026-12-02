@@ -25,8 +25,12 @@ from aiogram import F, Router
 from aiogram.fsm.context import FSMContext
 from aiogram.types import CallbackQuery, InlineKeyboardMarkup, Message
 
+from .. import access
+from .. import agent_memory
 from .. import agent_tools as tools
 from .. import i18n
+from .. import rich_post
+from .. import tool_router
 from ..about import ABOUT_SELF
 from .. import agent_tools_extra as extra
 from .. import cache
@@ -122,9 +126,11 @@ def static_prompt(profile: Profile, reply_lang: str | None = None) -> str:
         "(узбекский, русский, английский, таджикский, казахский, турецкий…) или смешивает языки: понимай любой, отвечай только на этом. "
         "Другой язык — только если он прямо попросил в этом сообщении («ответь по-русски», «ruscha yoz», «in English»).\n\n"
         "ЧТО ТЫ УМЕЕШЬ (инструменты): смотреть и менять операции (расходы/доходы/переводы/долги), счета, лимиты, регулярные платежи, "
-        "напоминания, дневник питания, план КБЖУ, настройки сводок и отчётов; заметки («запомни»), задачи, цели любого вида (накопления, лимиты трат, вес, привычки, свободные), взвешивания, сроки возврата долгов; привычки пользователя по его данным; "
-        "подъём на фаджр со звонком-разговором в Telegram, времена намаза (Андижан и любой город — prayer_times_city, мечети рядом — mosques_near); "
-        "план дня (day_plan), мозговой штурм и советы (brainstorm), где он сейчас (where_am_i), что он делал (recall_deeds); "
+        "радар кассовых разрывов (cashflow_radar), черновики сообщений (draft_message), напоминания, дневник питания, план КБЖУ, настройки сводок и отчётов; "
+        "заметки («запомни»), задачи, цели любого вида (накопления, лимиты трат, вес, привычки, свободные), взвешивания, сроки возврата долгов; привычки пользователя; "
+        "подъём на фаджр со звонком-разговором в Telegram, времена намаза (prayer_times_city, mosques_near); "
+        "план дня (day_plan), мозговой штурм (brainstorm), чтение ЛЮБЫХ веб-ссылок (fetch_url), PDF/Excel/Word/выписок банков и альбомов из нескольких фото; "
+        "генерация и редактирование картинок (generate_image, edit_image); управление каналом @ishdasiz (vacancy_*); "
         "считать статистику и глубокий анализ; открывать экраны; передавать записи парсерам.\n\n"
         "ПРАВИЛА:\n"
         "1. Команды выполняй СРАЗУ и без вопросов «точно?» — у пользователя есть кнопка «Отменить». Массовые действия (удалить всё за месяц, очистить дневник) тоже выполняй сразу.\n"
@@ -147,7 +153,9 @@ def static_prompt(profile: Profile, reply_lang: str | None = None) -> str:
         "намаз и мечети там найдёт сам). Идеи, советы «как лучше», «придумай», «что посоветуешь» → brainstorm: не отвечай общими словами. "
         "«Где мечеть рядом?» → mosques_near; «когда там аср» → prayer_times_city. Слово «босс» не говори никогда — только «сэр» (чаще) или «шеф».\n"
         "7. Всё остальное (общие вопросы, перевод, объяснения, болтовня) — отвечай как умный дружелюбный ассистент, зная контекст данных пользователя.\n"
-        "8. Формат ответа: коротко (1–8 строк), БЕЗ markdown (никаких **, #, таблиц, code-блоков), можно эмодзи и списки через «•». "
+        "8. Формат ответа: на простые вопросы и команды — коротко (1–6 строк). На глубокий анализ, сравнения, планы, разбор файлов/документов "
+        "или подробные советы — структурируй красиво: заголовки ##, ключевые цифры в ==подсветке== или **жирным**, пункты «• », цитаты «> » "
+        "(бот автоматически оформит такой ответ как современную Telegram Rich-статью без фото!). Без таблиц и сырых code-блоков. "
         "Суммы — с пробелами между тысячами (1 250 000) без валюты или с «сум». После действия — что именно сделано (что удалено/изменено, сколько).\n"
         "9. Суммы в речи: «10 тыс»=10000, «700к»=700000, «1.5 млн»=1500000, «40к»=40000. Категории — только ключи из списка ниже. "
         "«Без имени» в долгах → clear_unnamed_debt. «На карте сейчас 500к» → set_account_balance. «Напомни через 2 часа» → add_reminder с временем = сейчас + 2 ч, days=once, date=сегодня.\n"
@@ -211,10 +219,16 @@ def static_prompt(profile: Profile, reply_lang: str | None = None) -> str:
         "аккаунтов и прочих личных данных частного человека research откажет — не обходи это через web_search.\n"
         "18а. ТЕКУЩАЯ ТЕМА. Короткий вопрос без предмета («а сколько ему лет?», «а второй?», «ещё», «почему?», «а там?») — продолжение последнего ответа: "
         "бери предмет из диалога выше и блока «ТЕКУЩИЙ РАЗГОВОР»; в web_search и research передавай запрос уже с предметом. Не начинай новую тему сам.\n"
-        "19. ФОТО. Если к реплике приложено фото — ты его ВИДИШЬ: пойми, что на нём, и сделай нужное. Чек/квитанция → траты (add_finance_entries с датой и суммами с чека); "
-        "лист челленджа/трекер привычек/чек-лист → найди закрашенные/отмеченные пункты за сегодня и отметь их (goal_checkin; нет таких целей — создай add_goal kind=habit "
-        "для каждого пункта и отметь); скриншот/документ → ответь или сделай по смыслу. Еда → hand_off(food). Если есть [договорённость о фото] — делай строго по ней. "
-        "После — коротко: что увидел и что сделал.\n"
+        "19. ФОТО, АЛЬБОМЫ И ДОКУМЕНТЫ. Если приложены фото (одно или целый альбом) или файл (PDF, Excel, Word, CSV, текст) — ты ВИДИШЬ их целиком:\n"
+        "• Чек / квитанция / банковская выписка (Payme, Click, Uzum, Humo, Uzcard, PDF или Excel) → извлеки ВСЕ траты/доходы с датами и суммами "
+        "и запиши пачкой через add_finance_entries (если операций > 15 — сначала покажи итог и спроси кнопками ask_user, импортировать ли всё).\n"
+        "• Договор / таблица / статья / презентация → разбери суть, найди риски/главные цифры/ответы на вопрос пользователя.\n"
+        "• Просит отредактировать/улучшить/перевести текст на присланном фото («убери фон», «сделай баннер») → edit_image. Просит нарисовать с нуля → generate_image.\n"
+        "• Лист челленджа/трекер привычек → goal_checkin. Еда (одно фото) → hand_off(food). Есть [договорённость о фото] → строго по ней.\n"
+        "19в. ССЫЛКИ, КАНАЛ И БИЗНЕС-СОВЕТНИК. Любая веб-ссылка (кроме YouTube) → fetch_url, затем краткий разбор/перевод/сравнение. "
+        "Команды по каналу @ishdasiz («очередь вакансий», «перерисуй баннер», «проверь каналы», «опубликуй», «включи/выключи автоподбор/Rich») → vacancy_*. "
+        "Вопросы про кассовый разрыв, хватит ли денег до конца недели/месяца, ближайшие оплаты → cashflow_radar. "
+        "«Напиши сообщение клиенту / партнёру / должнику» → draft_message и готовый текст для копирования.\n"
         "19а. YOUTUBE. Ссылка на видео или плейлист YouTube → save_video: бот помнит ТОЛЬКО то, что он сам прислал (что смотрит сам — не хранит). "
         "Сказал «цель» / «каждый день» / «пройти курс» → purpose=goal (time — если назвал время); «задача» / «посмотреть до пятницы» → purpose=task (+due_date); "
         "«просто запомни» → keep. Ничего не сказал (голая ссылка) — purpose НЕ передавай: инструмент сам спросит кнопками. "
@@ -286,15 +300,24 @@ def _is_user_text(msg: dict[str, Any]) -> bool:
 
 def load_history(uid: int) -> list[dict[str, Any]]:
     value = cache.get(uid, ("agent_history",))
-    return copy.deepcopy(value) if isinstance(value, list) else []
+    if isinstance(value, list):
+        return copy.deepcopy(value)
+    disk = agent_memory.load_disk_history(uid)
+    if disk:
+        cache.put(uid, ("agent_history",), disk, HISTORY_TTL)
+        return copy.deepcopy(disk)
+    return []
 
 
 def save_history(uid: int, contents: list[dict[str, Any]]) -> None:
-    cache.put(uid, ("agent_history",), trim_history(contents), HISTORY_TTL)
+    trimmed = trim_history(contents)
+    cache.put(uid, ("agent_history",), trimmed, HISTORY_TTL)
+    agent_memory.save_disk_history(uid, trimmed)
 
 
 def forget_history(uid: int) -> None:
     cache.put(uid, ("agent_history",), None, 1)
+    agent_memory.clear_disk_history(uid)
 
 
 # ------------------------------------------------------------------ reply rendering
@@ -354,6 +377,8 @@ async def run_agent(
     run_tool: RunFn | None = None,
     max_steps: int = MAX_STEPS,
     image: tuple[bytes, str] | None = None,
+    images: list[tuple[bytes, str]] | None = None,
+    document: tuple[bytes, str] | None = None,
     reply_lang: str | None = None,
     decls: list[dict[str, Any]] | None = None,
     system_extra: str = "",
@@ -361,25 +386,36 @@ async def run_agent(
 ) -> AgentResult:
     """Чистый цикл агента (без Telegram): историю + новую реплику → инструменты → финальный текст.
     free=False — голосом (bot_task, phone_task): бесплатный ключ не пробуем, он отвечал «перегружен» через 6 с (29.09).
-    `image` = (bytes, mime) — фото к реплике: модель видит его сама (чек, лист челленджа, скриншот…).
+    `image` / `images` = фото (или альбом) к реплике; `document` = (bytes, mime) для PDF/файлов.
     `decls` / `system_extra` — другой набор инструментов и дополнение к промпту (голосовой режим, bot/phone.py)."""
-    from .. import access, billing, gcloud
+    from .. import billing, gcloud
     from .. import ai as ai_module
 
+    all_images: list[tuple[bytes, str]] = list(images or [])
+    if image and not all_images:
+        all_images.append(image)
+
     token = billing.set_user(profile.telegram_id)  # и из фоновых задач (напоминания, звонки) — расход на него
-    # 28.09 (его выбор): его чат — умной моделью (Flash) через бесплатный ключ; нет ключа / лимит — как раньше, платной.
-    # 29.09: голосом — никогда (ждал 6 с «перегружен», и он повторял вопрос), и не пока работает кредит Vertex — он и так бесплатный
-    owner_chat = free and access.is_owner(profile.telegram_id)
+    is_owner = access.is_owner(profile.telegram_id)
+    owner_chat = free and is_owner
     use_free = owner_chat and not gcloud.active()
-    free = ai_module.use_free(ai_module.FREE_SMART_MODEL) if use_free else None
-    # 30.09: бесплатный ключ выключен (кредит Vertex) — чат владельца всё равно на умной модели, а не на быстрой Flash-Lite
-    smart = ai_module.use_smart() if owner_chat and not use_free else None
+    free_tok = ai_module.use_free(ai_module.FREE_SMART_MODEL) if use_free else None
+    tier, dyn_budget = tool_router.choose_tier(
+        text, has_doc=document is not None, has_multi_photo=len(all_images) > 1,
+    )
+    # На сложные запросы владельца подключаем Pro (пока есть бонус $300 и $30 депозит не затронут), на простые — быстрый Flash
+    smart = None
+    if owner_chat and not use_free:
+        smart = ai_module.use_pro() if tier == "pro" else ai_module.use_smart()
     try:
-        return await _run_agent(profile, text, history, snapshot=snapshot, memory=memory, step_fn=step_fn, run_tool=run_tool,
-                                max_steps=max_steps, image=image, reply_lang=reply_lang, decls=decls, system_extra=system_extra)
+        return await _run_agent(
+            profile, text, history, snapshot=snapshot, memory=memory, step_fn=step_fn, run_tool=run_tool,
+            max_steps=max_steps, images=all_images, document=document, reply_lang=reply_lang,
+            decls=decls, system_extra=system_extra, is_owner=is_owner, thinking_budget=dyn_budget,
+        )
     finally:
-        if free is not None:
-            ai_module.reset_free(free)
+        if free_tok is not None:
+            ai_module.reset_free(free_tok)
         if smart is not None:
             ai_module.reset_smart(smart)
         billing.reset_user(token)
@@ -395,22 +431,36 @@ async def _run_agent(
     step_fn: StepFn | None,
     run_tool: RunFn | None,
     max_steps: int,
-    image: tuple[bytes, str] | None,
+    images: list[tuple[bytes, str]],
+    document: tuple[bytes, str] | None,
     reply_lang: str | None,
     decls: list[dict[str, Any]] | None,
     system_extra: str,
+    is_owner: bool = False,
+    thinking_budget: int | None = None,
 ) -> AgentResult:
+    import base64
+
     step_fn = step_fn or ai.agent_step
     run_tool = run_tool or tools.run
-    ctx = tools.ToolContext(profile=profile, text=text)
+    ctx = tools.ToolContext(profile=profile, text=text, photos=list(images))
     parts: list[dict[str, Any]] = [{"text": text}]
-    if image:
-        import base64
-
-        parts.append({"inline_data": {"mime_type": image[1], "data": base64.b64encode(image[0]).decode()}})
+    for img_bytes, img_mime in images[:6]:
+        parts.append({"inline_data": {"mime_type": img_mime, "data": base64.b64encode(img_bytes).decode()}})
+    if document:
+        parts.append({"inline_data": {"mime_type": document[1], "data": base64.b64encode(document[0]).decode()}})
     contents = list(history) + [{"role": "user", "parts": parts}]
     system = static_prompt(profile, reply_lang) + system_extra
-    decls = decls if decls is not None else tools.declarations()
+    if decls is None:
+        decls = tool_router.select_tools(
+            tools.declarations(),
+            text,
+            history=history,
+            has_photo=bool(images),
+            has_doc=document is not None or "[файл:" in text,
+            is_owner=is_owner,
+        )
+    budget = thinking_budget if thinking_budget is not None else settings.agent_thinking_budget
     # данные на сейчас — к его реплике, только в запрос (в историю не попадают): инструкция + инструменты остаются
     # неизменными и идут из кэша Gemini
     turn = len(history)
@@ -424,7 +474,7 @@ async def _run_agent(
     final = ""
     steps = 0
     for steps in range(1, max_steps + 1):
-        step = await step_fn(with_context(contents), system=system, tools=decls, thinking_budget=settings.agent_thinking_budget)
+        step = await step_fn(with_context(contents), system=system, tools=decls, thinking_budget=budget)
         contents.append({"role": "model", "parts": step.parts or [{"text": step.text or "…"}]})
         if not step.calls:
             final = step.text or final
@@ -491,11 +541,19 @@ def _reply_kb(lang: str, *, undo_available: bool, options: list[str] | None = No
     return InlineKeyboardMarkup(inline_keyboard=rows)
 
 
-async def handle_command(message: Message, state: FSMContext, profile: Profile, text: str, *, own_message: bool = True, voice: bool = False,
-                         photo: tuple[bytes, str, str] | None = None) -> bool:
-    """Прогнать фразу через агента. Возвращает False только если агент недоступен (ошибка AI).
-    own_message=False — `message` это экран бота (кнопка), а не сообщение пользователя: его не удаляем.
-    voice=True — пришло голосом: если включены голосовые ответы, продублируем ответ голосом."""
+async def handle_command(
+    message: Message,
+    state: FSMContext,
+    profile: Profile,
+    text: str,
+    *,
+    own_message: bool = True,
+    voice: bool = False,
+    photo: tuple[bytes, str, str] | None = None,
+    photos: list[tuple[bytes, str]] | None = None,
+    document: tuple[bytes, str] | None = None,
+) -> bool:
+    """Прогнать фразу (и опционально фото/альбом/документ) через агента. Возвращает False только при сбое AI."""
     uid = profile.telegram_id
     from .. import billing
 
@@ -523,9 +581,14 @@ async def handle_command(message: Message, state: FSMContext, profile: Profile, 
         memory = f"{memory}\n\n{rules}" if memory else rules
     except Exception:
         logger.debug("persona rules failed", exc_info=True)
+    img_list = list(photos or [])
+    if photo and not img_list:
+        img_list.append((photo[0], photo[1]))
     try:
-        result = await run_agent(profile, text, load_history(uid), snapshot=snapshot, memory=memory,
-                                 image=(photo[0], photo[1]) if photo else None, reply_lang=reply_lang)
+        result = await run_agent(
+            profile, text, load_history(uid), snapshot=snapshot, memory=memory,
+            images=img_list or None, document=document, reply_lang=reply_lang,
+        )
     except Exception:
         logger.exception("agent failed")
         undo.end_turn(uid)
@@ -566,6 +629,11 @@ async def handle_command(message: Message, state: FSMContext, profile: Profile, 
 
         await render_dashboard(message, state, profile)
         await screen_mod.send_ephemeral(message.bot, message.chat.id, reply, keep_previous=False, ttl=NOTICE_TTL)
+    elif rich_post.should_render_rich(result.text):
+        rich_html = rich_post.markdown_to_rich_html(result.text)
+        kb = _reply_kb(profile.lang, undo_available=mutated)
+        mid = await screen_mod.show_rich_screen(message.bot, message.chat.id, rich_html, kb, fallback_text=reply)
+        await state.update_data(panel_message_id=mid)
     else:
         await show_panel(message, state, reply, _reply_kb(profile.lang, undo_available=mutated))
     if voice:

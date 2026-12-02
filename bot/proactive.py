@@ -198,6 +198,63 @@ def nutrition_alert(logs: list[dict[str, Any]], plan: dict[str, Any] | None, tod
     return None
 
 
+def cashflow_gap_alert(
+    wallet: float,
+    deadlines: list[dict[str, Any]],
+    recurring: list[dict[str, Any]],
+    today: date,
+    *,
+    lang: str,
+    hour: int,
+) -> Alert | None:
+    """Радар кассового разрыва: предупреждает заранее (раз в неделю), если сумма твоих долгов
+    и регулярных платежей в ближайшие 7 дней превышает свободные деньги (карта + наличные)."""
+    if hour < 9:
+        return None
+    until = today + timedelta(days=7)
+    due_items: list[tuple[str, float]] = []
+    for row in deadlines:
+        if str(row.get("side") or "") != "debt":
+            continue
+        try:
+            d = date.fromisoformat(str(row.get("due_date"))[:10])
+        except ValueError:
+            continue
+        amt = float(row.get("amount") or 0)
+        if today <= d <= until and amt > 0:
+            due_items.append((f"{row.get('person') or 'Долг'} ({d:%d.%m})", amt))
+    for it in recurring:
+        if not it.get("active", True):
+            continue
+        amt = float(it.get("amount") or 0)
+        if amt <= 0:
+            continue
+        day_num = int(it.get("day_of_month") or 1)
+        for m_off in (0, 1):
+            y = today.year + (today.month - 1 + m_off) // 12
+            m = (today.month - 1 + m_off) % 12 + 1
+            d = date(y, m, fin.recurring_due_day(day_num, y, m))
+            if today <= d <= until:
+                due_items.append((f"{it.get('title') or 'Платёж'} ({d:%d.%m})", amt))
+    total_due = sum(a for _, a in due_items)
+    if total_due <= 0 or wallet >= total_due:
+        return None
+    gap = total_due - wallet
+    top = ", ".join(f"{h(name)} — {_m(amt)}" for name, amt in due_items[:3])
+    week = f"{today.isocalendar()[0]}-{today.isocalendar()[1]}"
+    if lang == "uz":
+        text = (
+            f"🚨 <b>7 kunlik kassa xavfi:</b> yaqin haftada {_m(total_due)} to'lash kerak "
+            f"({top}), hisoblarda esa {_m(wallet)}. <b>{_m(gap)} yetmayapti.</b>"
+        )
+    else:
+        text = (
+            f"🚨 <b>Риск кассового разрыва (7 дн.):</b> предстоит оплатить {_m(total_due)} "
+            f"({top}), а на счетах {_m(wallet)}. <b>Не хватает {_m(gap)}.</b>"
+        )
+    return Alert(f"cashflow_gap:{week}", text, persistent=True)
+
+
 def weekly_alert(today: date, *, lang: str, hour: int) -> Alert | None:
     if today.weekday() != 6 or hour < 19:
         return None
@@ -224,6 +281,8 @@ async def collect(profile: Profile) -> list[Alert]:
     if (a := spike_alert(snap.entries, today, lang=lang, hour=hour)):
         alerts.append(a)
     alerts += recurring_alerts(recurring, snap.wallet, today, lang=lang, hour=hour)
+    if (a := cashflow_gap_alert(snap.wallet, deadlines, recurring, today, lang=lang, hour=hour)):
+        alerts.append(a)
     save_goals = [g for g in goals if goals_mod.kind_of(g) == "save"]
     if budgets or save_goals:
         fc = analysis.forecast(snap.entries, today, balances=snap.balances, recurring=recurring, budgets=budgets)
