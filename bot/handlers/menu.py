@@ -278,15 +278,7 @@ def _render_dashboard_rich(profile: Profile, d: dict, *, notice: str | None = No
     if notice:
         blocks.append("<hr/>")
         blocks.append(_notice_to_rich(notice))
-    else:
-        blocks.append("<hr/>")
 
-    hint = (
-        "Yozing yoki ovozli yuboring — o'zim kiritaman · /clear chatni tozalash" if uz else
-        ("Type or send voice — I'll log it · /clear clean chat" if en else
-         "Пиши или говори голосом — запишу сам · /clear очистить чат")
-    )
-    blocks.append(f"<footer>{hint}</footer>")
     raw = "\n".join(blocks)
     return pe.premiumize(raw) or raw
 

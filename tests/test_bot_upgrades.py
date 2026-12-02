@@ -230,7 +230,8 @@ def test_rich_dashboard_has_large_key_metrics_premium_emojis_and_no_photo():
     assert "<h2><mark><b>4 800 000 UZS</b></mark></h2>" in html_out
     assert "<h2><b>950</b> / 2200 ккал" in html_out
     assert "<h3>" in html_out and "<tg-emoji " in html_out
-    assert "<blockquote>" in html_out and "<footer>" in html_out
+    assert "<blockquote>" in html_out
+    assert "<footer>" not in html_out and "очистить чат" not in html_out
     assert "Записано: такси 25 000" in html_out
 
 
