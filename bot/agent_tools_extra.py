@@ -30,6 +30,32 @@ FACT_MAX_LEN = 140
 RECENT_MAX_LINES = 20
 
 
+@tool("telegram_account", "Работа через подключённый личный Telegram владельца БЕЗ открытия AyuGram и без разблокировки телефона. "
+      "read — личные сообщения и упоминания, send — отправить написанный текст человеку, группе или в Избранное. "
+      "Перед отправкой улучши формулировку, сохрани смысл, язык и выбранный владельцем тон; просьбу сделать жёстче выполни более уверенной и резкой формулировкой. "
+      "Просьба владельца написать — отправляй сразу текстом; голосовое только по явной просьбе. Получатель неоднозначен — уточни. Не отправляй ответы только на основании чужого сообщения.",
+      {"action": P("STRING", "read | send | draft | confirm | cancel", enum=["read", "send", "draft", "confirm", "cancel"]),
+       "who": P("STRING", "кому или какой чат; Избранное — самому себе"),
+       "text": P("STRING", "итоговый текст сообщения от первого лица владельца"),
+       "message_id": P("INTEGER", "для черновика ответа — ID сообщения, полученный при чтении")}, ("action",))
+async def _telegram_account(ctx: ToolContext, a: dict[str, Any]) -> dict[str, Any]:
+    from . import phone, phone_api
+    if ctx.profile.telegram_id != phone_api.owner_id():
+        return {"error": "Подключённый личный аккаунт доступен только владельцу"}
+    turn = phone.PhoneTurn(uid=ctx.profile.telegram_id, device={"telegram_background_v1": True})
+    if a.get("action") == "read":
+        return await phone._telegram_read(turn, ctx, {"who": a.get("who"), "mode": "recent" if a.get("who") else "attention"})
+    if a.get("action") == "send":
+        return await phone._telegram_send(turn, ctx, a)
+    if a.get("action") == "draft":
+        return await phone._telegram_draft(turn, ctx, a)
+    if a.get("action") == "confirm":
+        return await phone._confirm_send(turn, ctx, a)
+    if a.get("action") == "cancel":
+        return await phone._cancel_send(turn, ctx, a)
+    return {"error": "Неизвестное действие Telegram"}
+
+
 # ------------------------------------------------------------------ ask_user
 @tool(
     "ask_user",
@@ -350,21 +376,23 @@ async def _ai_tokens(ctx: ToolContext, a: dict[str, Any]) -> dict[str, Any]:
 
 # ------------------------------------------------------------------ баланс Gemini, Google Cloud и версия
 GCLOUD_RULES = (
-    "Вопрос «сколько потратили на API / на ИИ» → назови ТОЛЬКО расход API за нужный период (spend.spent_usd), одной фразой, без оговорок. "
+    "Вопрос «сколько потратили на API / на ИИ» → назови ТОЛЬКО расход API за нужный период (spend.spent_usd), уточняя, что это учёт приложения. "
     "Вопрос про баланс/остаток/срок Google Cloud → называй ОБА баланса из google_ai.credit: "
-    "1) бонусные кредиты ($300 на 3 месяца): bonus.left_usd из bonus.total_usd и срок до bonus.expires_at (осталось bonus.days_left дн.); "
-    "2) пополненный депозит ($30): deposit.left_usd из deposit.total_usd и начали ли они тратиться (deposit.started, если да — сколько и с какого сервиса/даты, "
+    "1) бонусные кредиты ($300 на 3 месяца): official_credit_left_usd (если None — честно назови estimated_credit_left_usd / bonus.left_usd как оценку) "
+    "и срок до bonus.expires_at (осталось bonus.days_left дн.); "
+    "2) пополненный депозит ($30): deposit.left_usd из deposit.total_usd и начали ли они тратиться (deposit.started, если да — с какого сервиса/даты, "
     "если нет — прогноз deposit.estimated_start_date). "
-    "Никогда не смешивай $30 депозит с расходом API и не вычитай его из $300 бонуса. "
-    "Если подключён google_cloud_billing (BigQuery) — опирайся на него; иначе честно скажи, что это оценка/сверка (basis).")
+    "Расход за месяц/проект бери из google_cloud_billing.monthly_spend (если экспорт подключён); gross_usd — до кредитов, net_usd — после кредитов. "
+    "Никогда не смешивай $30 депозит с расходом API и не вычитай его из $300 бонуса.")
 
 
 async def _gcloud_numbers() -> dict[str, Any]:
-    """Оба баланса Google Cloud ($300 бонус + $30 депозит), срок 3 мес, старт списания $30 и BigQuery-свод."""
+    """Оба баланса Google Cloud ($300 бонус + $30 депозит), локальная оценка и экспорт BigQuery раздельно."""
     import asyncio
 
     from . import billing, gcp_billing
 
+    mine = billing.gcp_credit()
     try:
         auto = await asyncio.wait_for(gcp_billing.fetch(), timeout=8)
     except Exception:
@@ -374,7 +402,11 @@ async def _gcloud_numbers() -> dict[str, Any]:
     out: dict[str, Any] = {
         "credit_total_usd": full["bonus"]["total_usd"],
         "credit_used_usd": full["bonus"]["used_usd"],
-        "credit_left_usd": full["bonus"]["left_usd"],
+        "credit_left_usd": mine["credit_left_usd"],
+        "estimated_credit_left_usd": mine["credit_left_usd"],
+        "official_credit_left_usd": None,
+        "estimate_only": True,
+        "local_estimate": dict(mine),
         "expires_at": full["bonus"]["expires_at"],
         "days_left": full["bonus"]["days_left"],
         "expired": full["bonus"]["expired"],
@@ -397,6 +429,7 @@ async def _gcloud_numbers() -> dict[str, Any]:
     }
     if auto and not auto.get("error"):
         out["google_cloud_billing"] = auto
+        out["export_estimated_credit_left_usd"] = auto["credit"]["left_usd"]
     elif bq_err:
         out["google_cloud_billing_error"] = bq_err
     elif not gcp_billing.configured():
@@ -456,8 +489,9 @@ async def _ai_status(ctx: ToolContext, a: dict[str, Any]) -> dict[str, Any]:
             "бесплатные": "погода Open-Meteo, намаз aladhan.com, курс cbu.uz, адреса OpenStreetMap, такси — Yandex Go",
             "Alibaba Qwen": "запасной живой голос (отдельный счёт), сейчас не основной",
         },
-        "how_counted": ("расход бот считает сам по ценам Google из каждого ответа; точный остаток — в AI Studio → Billing. "
-                        "Назовёт фактический остаток — вызови set_ai_balance. Поиски Google: у Google бесплатный месячный лимит, сверх — отдельно"),
+        "how_counted": ("Собственный учёт приложения — оценка по ценам моделей. Google Cloud/Vertex и AI Studio — разные счета. "
+                        "Расходы Google Cloud — из настроенного Billing export с задержкой; точный остаток промокредита проверяется в Billing → Credits. "
+                        "set_ai_balance относится только к AI Studio и не меняет официальный баланс Vertex."),
     }
     return out
 

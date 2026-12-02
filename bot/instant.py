@@ -181,6 +181,12 @@ def parse(text: str) -> Command | None:
     t = _clean(text)
     if not t:
         return None
+    if m := re.fullmatch(r"(?:запиши|отправь|отправить)\s+голосовое(?:\s+сообщение)?\s+(.+)", t):
+        return Command("telegram_record_voice", {"who": m.group(1), "variants": []}, t)
+    if re.fullmatch(r"(?:(?:сделай|сними|сфотографируй|сфоткай|сфотографируйся|сфоткайся)\s+)?(?:мне\s+)?(?:селфи|selfie)", t):
+        return Command("take_photo", {"camera": "front"}, t)
+    if re.fullmatch(r"(?:сделай|сними|сфоткай)\s+(?:фото|фотографию|снимок)(?:\s+на\s+(?:основную|заднюю)\s+камеру)?", t):
+        return Command("take_photo", {"camera": "back"}, t)
     if cmd := _parse_tv(t):
         return cmd
     if m := _TAXI.match(t):
@@ -190,9 +196,11 @@ def parse(text: str) -> Command | None:
         who = m.group(1).strip()
         if who.split()[0] in _SELF:
             return Command("phone_call", {"who": "мне", "variants": []}, t)  # «позвони мне (в телеграм)» — звонит помощник JES
-        if who.split()[0] in _NOT_PERSON or len(who.split()) > 3:
+        telegram = bool(re.search(r"\b(?:телеграм\w*|telegram|аюграм\w*|ayugram)\b", who))
+        who = re.sub(r"\b(?:(?:через|по|в)\s+)?(?:телеграм\w*|telegram|аюграм\w*|ayugram)\b", "", who).strip()
+        if not who or who.split()[0] in _NOT_PERSON or len(who.split()) > 3:
             return None
-        return Command("phone_call", {"who": who, "variants": []}, t)
+        return Command("telegram_call" if telegram else "phone_call", {"who": who, "variants": []}, t)
     if m := _OPEN.match(t):
         name = m.group(1).strip()
         if len(name.split()) > 3:

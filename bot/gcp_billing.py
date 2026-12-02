@@ -1,13 +1,13 @@
-"""Расход и остаток кредита Google Cloud — автоматически, из экспорта биллинга в BigQuery (его выбор 02.10).
+"""Расход Google Cloud из экспорта биллинга в BigQuery.
 
-У Google нет простого API «сколько потрачено / остаток кредита»: точные цифры лежат только в экспорте биллинга в BigQuery
+Экспорт содержит расходы и применённые кредиты, но не авторитетный текущий остаток промокредита.
 (Billing → Billing export → Standard usage cost). Бот читает таблицу сервисным аккаунтом (роли BigQuery Data Viewer + Job User):
 JWT подписываем библиотекой `rsa` (cryptography в образе нет), запрос — REST. Настройка (один раз, в консоли Google Cloud):
   1) Billing → Billing export → BigQuery export → Standard usage cost → проект и набор данных (например billing_export);
   2) IAM → сервисный аккаунт → ключ JSON; роли: BigQuery Data Viewer и BigQuery Job User;
   3) на сервере в .env: GCP_BILLING_TABLE=проект.набор.gcp_billing_export_v1_XXXXXX и GCP_SA_FILE=/app/data/gcp_sa.json
      (или GCP_SA_JSON=<содержимое ключа>).
-Данные в экспорте появляются с задержкой в несколько часов и начинаются с даты включения экспорта (export_since в ответе).
+Экспорт обновляется с задержкой; самая ранняя строка запроса не доказывает полноту истории.
 Не настроено или не ответило — JES говорит по счёту бота и по тому, что он сам назвал (bot/billing.py: gcp_credit).
 """
 from __future__ import annotations
@@ -15,6 +15,7 @@ from __future__ import annotations
 import base64
 import json
 import logging
+import math
 import os
 import re
 import time
@@ -135,18 +136,18 @@ async def _access_token(http) -> str | None:  # noqa: ANN001
 
 # ------------------------------------------------------------------ запрос и свод
 def sql(tbl: str, since: date) -> str:
-    """Суточные суммы по услугам и SKU: cost — расход по прайсу, promo — кредиты-акции (отрицательные, «Free Trial»),
-    other_credits — прочие скидки, first_paid_at — точный момент первого списания свыше кредитов (трата $30)."""
+    """Суточные суммы по проектам, услугам и SKU: cost — расход по прайсу, promo — кредиты-акции («Free Trial»),
+    other_credits — прочие скидки, first_paid_at — точный момент первого начисления поверх кредитов (старт $30)."""
     return (
-        "SELECT service.description AS service, IFNULL(sku.description, '') AS sku, "
+        "SELECT project.id AS project, service.description AS service, IFNULL(sku.description, '') AS sku, "
         "FORMAT_DATE('%F', DATE(usage_start_time, 'Asia/Tashkent')) AS day, "
-        "IFNULL(MAX(currency), 'USD') AS currency, SUM(cost) AS cost, "
+        "currency, MAX(usage_end_time) AS data_through, SUM(cost) AS cost, "
         "SUM((SELECT IFNULL(SUM(c.amount), 0) FROM UNNEST(credits) c WHERE c.type = 'PROMOTION')) AS promo, "
         "SUM((SELECT IFNULL(SUM(c.amount), 0) FROM UNNEST(credits) c WHERE c.type != 'PROMOTION')) AS other_credits, "
         "FORMAT_TIMESTAMP('%Y-%m-%dT%H:%M:%SZ', MIN(CASE WHEN cost + (SELECT IFNULL(SUM(c.amount), 0) FROM UNNEST(credits) c) > 0.0001 "
         "THEN usage_start_time END)) AS first_paid_at, "
         "FORMAT_TIMESTAMP('%Y-%m-%dT%H:%M:%SZ', MAX(export_time)) AS last_export_at "
-        f"FROM `{tbl}` WHERE usage_start_time >= TIMESTAMP('{since.isoformat()}') GROUP BY service, sku, day"
+        f"FROM `{tbl}` WHERE usage_start_time >= TIMESTAMP('{since.isoformat()}') GROUP BY project, service, sku, day, currency"
     )
 
 
@@ -157,6 +158,7 @@ def _rows(result: dict[str, Any]) -> list[dict[str, Any]]:
         values = [c.get("v") for c in r.get("f") or []]
         row = dict(zip(names, values))
         try:
+            date.fromisoformat(row["day"])
             item: dict[str, Any] = {
                 "service": str(row.get("service") or "—"),
                 "day": str(row["day"]),
@@ -165,15 +167,14 @@ def _rows(result: dict[str, Any]) -> list[dict[str, Any]]:
                 "promo": float(row.get("promo") or 0),
                 "other_credits": float(row.get("other_credits") or 0),
             }
-            if row.get("sku"):
-                item["sku"] = str(row["sku"])
-            if row.get("first_paid_at"):
-                item["first_paid_at"] = str(row["first_paid_at"])
-            if row.get("last_export_at"):
-                item["last_export_at"] = str(row["last_export_at"])
+            if not all(math.isfinite(item[key]) for key in ("cost", "promo", "other_credits")):
+                raise ValueError("non-finite cost")
+            for optional in ("project", "data_through", "sku", "first_paid_at", "last_export_at"):
+                if optional in row and row[optional] not in (None, ""):
+                    item[optional] = row[optional]
             out.append(item)
-        except (KeyError, TypeError, ValueError):
-            continue
+        except (KeyError, TypeError, ValueError) as exc:
+            raise ValueError("Некорректная строка BigQuery — суммы не показаны") from exc
     return out
 
 
@@ -184,8 +185,11 @@ def summarize(
     credit_total_usd: float = 300.0,
     deposit_total_usd: float = 30.0,
 ) -> dict[str, Any]:
-    """Чистый свод строк экспорта: расход на API и на другое, остаток бонуса ($300),
-    остаток депозита ($30) и точный момент первого списания с депозита."""
+    """Usage-month costs, non-authoritative promotional-credit ($300) estimate,
+    $30 deposit tracking, and first net-positive paid charge detection."""
+    if any(r["currency"] != "USD" for r in rows):
+        raise ValueError("Экспорт не в USD: нельзя выдавать эти суммы за доллары")
+
     def split(pred) -> dict[str, float]:  # noqa: ANN001
         api = sum(r["cost"] for r in rows if pred(r["day"]) and API_SERVICE.search(r["service"]))
         other = sum(r["cost"] for r in rows if pred(r["day"]) and not API_SERVICE.search(r["service"]))
@@ -209,8 +213,18 @@ def summarize(
             sort_key = str(r.get("first_paid_at") or f"{r['day']}T00:00:00Z")
             paid_candidates.append((sort_key, r, row_net))
 
-    charged = max(0.0, sum(r["cost"] + r["promo"] + r["other_credits"] for r in rows))
-    deposit_started = charged > _PAID_EPS
+    monthly = [r for r in rows if r["day"].startswith(month)]
+
+    def costs(items: list[dict[str, Any]]) -> dict[str, float]:
+        return {
+            "gross_usd": round(sum(r["cost"] for r in items), 2),
+            "net_usd": round(sum(r["cost"] + r["promo"] + r["other_credits"] for r in items), 2),
+            "vertex_gross_usd": round(sum(r["cost"] for r in items if "vertex" in r["service"].lower()), 2),
+        }
+
+    net_total = sum(r["cost"] + r["promo"] + r["other_credits"] for r in rows)
+    paid_used = max(0.0, net_total)
+    deposit_started = paid_used > _PAID_EPS
     first_charge: dict[str, Any] | None = None
     if deposit_started and paid_candidates:
         paid_candidates.sort(key=lambda item: item[0])
@@ -237,12 +251,26 @@ def summarize(
         },
         "deposit": {
             "total_usd": round(deposit_total_usd, 2),
-            "used_usd": round(charged, 2),
-            "left_usd": round(max(0.0, deposit_total_usd - charged), 2),
+            "used_usd": round(paid_used, 2),
+            "left_usd": round(max(0.0, deposit_total_usd - paid_used), 2),
             "started": deposit_started,
             "first_charge": first_charge,
         },
-        "charged_usd": round(charged, 2),   # что реально списано поверх бонусов (из $30 / с карты)
+        "net_cost_usd": round(net_total, 2),
+        "monthly_spend": {
+            "month": month,
+            "basis": "дата использования, не месяц счёта",
+            **costs(monthly),
+            "projects": [
+                {"project": project, **costs([r for r in monthly if r.get("project") == project])}
+                for project in sorted({r["project"] for r in monthly if r.get("project")})
+            ],
+        },
+        "official_credit_left_usd": None,
+        "credit_is_estimate": True,
+        "credit_note": "Начальный кредит минус PROMOTION только в загруженной истории; сроки, другие гранты и ранние расходы неизвестны. Это не остаток из кабинета.",
+        "net_cost_note": "Начисленный расход после кредитов, не сумма списаний с банковской карты.",
+        "data_through": max((float(r["data_through"]) for r in rows if r.get("data_through")), default=None),
         "export_since": min((r["day"] for r in rows), default=None),
         "last_export_at": max(export_times) if export_times else None,
         "services": [{"service": s, "usd": round(v, 2)} for s, v in sorted(by_service.items(), key=lambda kv: -kv[1]) if abs(v) >= 0.005][:8],
@@ -278,28 +306,34 @@ async def fetch(*, force: bool = False) -> dict[str, Any] | None:
             res.raise_for_status()
             result = res.json()
             if not result.get("jobComplete", True):
-                job_ref = result.get("jobReference") or {}
-                job_id = str(job_ref.get("jobId") or "").strip()
-                location = str(job_ref.get("location") or "").strip()
-                if job_id:
-                    params: dict[str, Any] = {"timeoutMs": 10000}
-                    if location:
-                        params["location"] = location
-                    for _ in range(3):
-                        poll = await http.get(
-                            f"https://bigquery.googleapis.com/bigquery/v2/projects/{project}/queries/{job_id}",
-                            headers=headers,
-                            params=params,
-                        )
-                        poll.raise_for_status()
-                        result = poll.json()
-                        if result.get("jobComplete", False):
-                            break
-        if not result.get("jobComplete", True):
-            return {"error": "BigQuery ещё считает — спросите чуть позже"}
+                return {"error": "BigQuery ещё считает — спросите чуть позже"}
+            schema = result.get("schema")
+            rows = _rows(result)
+            job = result.get("jobReference") or {}
+            seen = set()
+            while result.get("pageToken"):
+                page = result["pageToken"]
+                if page in seen or len(seen) >= 50 or not job.get("jobId"):
+                    raise ValueError("Неполный результат BigQuery — суммы не показаны")
+                seen.add(page)
+                from urllib.parse import quote
+
+                params = {"pageToken": page, "maxResults": 5000}
+                if job.get("location"):
+                    params["location"] = job["location"]
+                url = (
+                    "https://bigquery.googleapis.com/bigquery/v2/projects/"
+                    f"{quote(job.get('projectId') or project, safe='')}/queries/{quote(job['jobId'], safe='')}"
+                )
+                res = await http.get(url, headers=headers, params=params)
+                res.raise_for_status()
+                result = res.json()
+                if not result.get("jobComplete", True):
+                    raise ValueError("BigQuery ещё считает — суммы не показаны")
+                rows.extend(_rows({**result, "schema": result.get("schema") or schema}))
         today = datetime.now(timezone(timedelta(hours=5))).date()
         summary = summarize(
-            _rows(result),
+            rows,
             today,
             credit_total_usd=gcloud.TRIAL_USD,
             deposit_total_usd=gcloud.DEPOSIT_USD,
@@ -307,6 +341,8 @@ async def fetch(*, force: bool = False) -> dict[str, Any] | None:
         data = {
             **summary,
             "as_of": datetime.now(timezone.utc).isoformat(timespec="minutes"),
+            "query_since": since.isoformat(),
+            "freshness_note": "as_of — время запроса; экспорт обновляется с задержкой. История ограничена окном запроса.",
             "table": table(),
             "account": key.get("client_email"),
         }

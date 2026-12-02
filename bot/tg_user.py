@@ -14,6 +14,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
+import re
 import time
 from pathlib import Path
 from typing import Any
@@ -23,13 +24,13 @@ from . import names
 logger = logging.getLogger(__name__)
 
 DIALOGS_TTL = 300.0
-DIALOGS_LIMIT = 300
 
 _client: Any = None
 _me: Any = None
 _lock = asyncio.Lock()
 _login: dict[str, Any] = {}
 _dialogs: tuple[float, list[dict[str, Any]]] = (0.0, [])
+_contacts: tuple[float, list[dict[str, Any]]] = (0.0, [])
 
 
 def data_dir() -> Path:
@@ -222,8 +223,9 @@ async def logout() -> dict[str, Any]:
 
 
 async def _drop_client() -> None:
-    global _client, _me, _dialogs
+    global _client, _me, _dialogs, _contacts
     c, _client, _me, _dialogs = _client, None, None, (0.0, [])
+    _contacts = (0.0, [])
     if c is not None:
         try:
             await c.disconnect()
@@ -247,7 +249,7 @@ async def dialogs(*, fresh: bool = False) -> list[dict[str, Any]]:
     if c is None:
         return []
     out: list[dict[str, Any]] = []
-    async for d in c.iter_dialogs(limit=DIALOGS_LIMIT):
+    async for d in c.iter_dialogs(limit=None):
         if d.is_channel and not d.is_group:
             continue
         entity = d.entity
@@ -259,11 +261,52 @@ async def dialogs(*, fresh: bool = False) -> list[dict[str, Any]]:
             "username": getattr(entity, "username", None) or "",
             "kind": "group" if d.is_group else "user",
             "unread": int(d.unread_count or 0),
+            "mentions": int(getattr(d.dialog, "unread_mentions_count", 0) or 0),
             "muted": bool(getattr(getattr(d.dialog, "notify_settings", None), "mute_until", None)),
             "_peer": d.input_entity,
+            "_last_date": getattr(d, "date", None),
         })
     _dialogs = (time.monotonic(), out)
     return out
+
+
+async def _fetch_contacts(c: Any) -> list[Any]:
+    from telethon.tl.functions.contacts import GetContactsRequest
+
+    return list((await c(GetContactsRequest(hash=0))).users)
+
+
+def _person(entity: Any) -> dict[str, Any] | None:
+    if any(getattr(entity, flag, False) for flag in ("bot", "is_self", "deleted", "broadcast")):
+        return None
+    return {"id": entity.id, "name": display_name(entity),
+            "username": getattr(entity, "username", None) or "", "phone": getattr(entity, "phone", None) or "",
+            "kind": "group" if getattr(entity, "title", None) else "user", "unread": 0, "muted": False, "_peer": entity}
+
+
+async def contacts(*, fresh: bool = False) -> list[dict[str, Any]]:
+    """Contacts of the Telegram account, including people without a recent chat."""
+    global _contacts
+    stamp, cached = _contacts
+    if stamp and not fresh and time.monotonic() - stamp < DIALOGS_TTL:
+        return cached
+    c = await client()
+    if c is None:
+        return []
+    people = [person for entity in await _fetch_contacts(c) if (person := _person(entity)) is not None]
+    _contacts = (time.monotonic(), people)
+    return people
+
+
+def _phone_digits(value: Any) -> str:
+    return re.sub(r"\D", "", str(value or ""))
+
+
+async def contact_by_phone(numbers: list[str]) -> dict[str, Any]:
+    """Exact complete-number match; never imports or changes Telegram contacts."""
+    wanted = {_phone_digits(n) for n in numbers if len(_phone_digits(n)) >= 7}
+    found = [p for p in await contacts() if _phone_digits(p.get("phone")) in wanted]
+    return {"match": found[0], "clear": True} if len(found) == 1 else {}
 
 
 def public(chat: dict[str, Any]) -> dict[str, Any]:
@@ -295,20 +338,92 @@ async def find_chat(queries: list[str], alias: str | None = None) -> dict[str, A
     """{"match": чат} | {} — лучший чат сразу, без «кому именно?»: сначала люди, недавние переписки чуть выше."""
     if is_self_query(queries):
         return {"match": _self_chat()} if await client() is not None else {}
+    # Explicit Telegram handles can address a user with no existing conversation.
+    for query in queries:
+        handle = re.fullmatch(r"(?:@|https?://t\.me/)([A-Za-z][A-Za-z0-9_]{3,31})/?", str(query or "").strip())
+        if handle:
+            c = await client()
+            if c is None:
+                return {}
+            try:
+                person = _person(await c.get_entity("@" + handle.group(1)))
+            except ValueError:
+                return {}
+            return {"match": person, "clear": True} if person is not None else {}
     chats = await dialogs()
     people = [c for c in chats if c["kind"] == "user"]
     recent = {names.norm(c.get("name")): 0.03 for c in chats[:10]}
     found = names.pick(queries, people, name_keys=("name", "username"), boosts=recent, alias=alias)
+    if not found.get("clear"):
+        try:
+            saved = await contacts()
+            all_people = {p["id"]: p for p in saved}
+            all_people.update({p["id"]: p for p in people})
+            # Preserve phone numbers when a Telegram contact also has a dialog.
+            for p in saved:
+                all_people[p["id"]] = {**all_people[p["id"]], "phone": p.get("phone", "")}
+            found = names.pick(queries, list(all_people.values()), name_keys=("name", "username", "phone"), boosts=recent, alias=alias) or found
+        except Exception:
+            logger.warning("tg_user contact lookup failed", exc_info=True)
     if not found:
         found = names.pick(queries, chats, name_keys=("name", "username"), boosts=recent, alias=alias)
     return found
 
 
-async def send(chat: dict[str, Any], text: str) -> bool:
+async def latest_incoming(limit: int = 1, tz: Any = None) -> dict[str, Any]:
+    """Newest incoming personal messages; pinned dialogs do not define chronology."""
+    from datetime import datetime, timezone
+
+    c = await client()
+    if c is None:
+        return {"error": "Telegram не подключён"}
+    limit = max(1, min(limit, 15))
+    chats = [p for p in await dialogs(fresh=True) if p["kind"] == "user"]
+    oldest = datetime.min.replace(tzinfo=timezone.utc)
+    chats.sort(key=lambda p: p.get("_last_date") or oldest, reverse=True)
+    candidates: list[tuple[Any, dict[str, Any]]] = []
+    complete = True
+    for chat in chats:
+        last_date = chat.get("_last_date")
+        if len(candidates) >= limit and last_date is not None and last_date <= candidates[limit - 1][0]:
+            break
+        scanned = 0
+        selected = 0
+        try:
+            async for msg in c.iter_messages(_peer(chat), limit=100):
+                scanned += 1
+                if getattr(msg, "out", False) or getattr(msg, "action", None) is not None:
+                    continue
+                if not (getattr(msg, "message", None) or getattr(msg, "media", None)):
+                    continue
+                when = getattr(msg, "date", None)
+                if when is not None:
+                    if len(candidates) >= limit and when <= candidates[limit - 1][0]:
+                        break
+                    candidates.append((when, {"chat": chat["name"], **_msg_view(msg, me_id=getattr(_me, "id", None),
+                                                                                 chat_name=chat["name"], tz=tz)}))
+                    candidates.sort(key=lambda item: item[0], reverse=True)
+                    candidates = candidates[:limit]
+                    selected += 1
+                    if selected >= limit:
+                        break
+                else:
+                    complete = False
+            else:
+                complete = complete and scanned < 100
+        except Exception:
+            complete = False
+            logger.warning("tg_user latest incoming lookup failed", exc_info=True)
+    return {"messages": [m for _, m in candidates], "scope": "личные переписки",
+            "search_complete": complete, "note": "Часть истории недоступна — не называй результат точно последним." if not complete else ""}
+
+
+async def send(chat: dict[str, Any], text: str, *, reply_to: int | None = None) -> bool:
     c = await client()
     if c is None:
         return False
-    await c.send_message(_peer(chat), text)
+    kwargs = {"reply_to": reply_to} if reply_to else {}
+    await c.send_message(_peer(chat), text, **kwargs)
     return True
 
 
@@ -333,15 +448,24 @@ def _msg_view(msg: Any, *, me_id: int | None, chat_name: str, tz: Any = None) ->
     if not text and getattr(msg, "media", None) is not None:
         text = "[" + type(msg.media).__name__.replace("MessageMedia", "").lower() + "]"
     when = getattr(msg, "date", None)
-    return {"from": sender, "text": text[:400], "time": when.astimezone(_tz(tz)).strftime("%d.%m %H:%M") if when else ""}
+    return {"id": getattr(msg, "id", None), "from": sender, "text": text[:1500],
+            "mentioned": bool(getattr(msg, "mentioned", False)),
+            "time": when.astimezone(_tz(tz)).strftime("%d.%m %H:%M") if when else ""}
 
 
-async def recent(chat: dict[str, Any], limit: int = 6, tz: Any = None) -> list[dict[str, Any]]:
+async def recent(chat: dict[str, Any], limit: int = 6, tz: Any = None, *, incoming_only: bool = False) -> list[dict[str, Any]]:
     c = await client()
     if c is None:
         return []
     me_id = getattr(_me, "id", None)
-    out = [_msg_view(m, me_id=me_id, chat_name=chat["name"], tz=tz) async for m in c.iter_messages(_peer(chat), limit=limit)]
+    out = []
+    kwargs = {}
+    if incoming_only and chat.get("kind") == "user" and chat.get("id") != me_id:
+        kwargs["from_user"] = _peer(chat)
+    async for m in c.iter_messages(_peer(chat), limit=limit, **kwargs):
+        if incoming_only and (getattr(m, "out", False) or getattr(m, "action", None)):
+            continue
+        out.append(_msg_view(m, me_id=me_id, chat_name=chat["name"], tz=tz))
     return list(reversed(out))
 
 
@@ -372,6 +496,61 @@ async def unread(limit_chats: int = 8, per_chat: int = 3, tz: Any = None) -> lis
             msgs = []
         out.append({"chat": chat["name"], "kind": chat["kind"], "unread": chat["unread"], "messages": msgs})
     return out
+
+
+async def attention(limit_chats: int = 10, tz: Any = None) -> list[dict[str, Any]]:
+    """Unread private messages and actual unread group mentions, without marking read."""
+    c = await client()
+    if c is None:
+        return []
+    chats = [d for d in await dialogs(fresh=True)
+             if (d["kind"] == "user" and d["unread"] > 0) or (d["kind"] == "group" and d.get("mentions", 0) > 0)]
+    chats.sort(key=lambda d: (d["kind"] != "user", d.get("muted", False)))
+    out = []
+    for chat in chats[:limit_chats]:
+        try:
+            if chat["kind"] == "group":
+                from telethon.tl.functions.messages import GetUnreadMentionsRequest
+                result = await c(GetUnreadMentionsRequest(peer=_peer(chat), offset_id=0, add_offset=0, limit=10, max_id=0, min_id=0))
+                people = {u.id: u for u in getattr(result, "users", [])}
+                messages = []
+                for m in reversed(result.messages):
+                    if not getattr(m, "mentioned", False) or getattr(m, "out", False):
+                        continue
+                    view = _msg_view(m, me_id=getattr(_me, "id", None), chat_name=chat["name"], tz=tz)
+                    sender = people.get(getattr(m, "sender_id", None))
+                    if sender is not None:
+                        view["from"] = display_name(sender)
+                    messages.append(view)
+            else:
+                messages = await recent(chat, limit=min(5, chat["unread"]), tz=tz, incoming_only=True)
+            out.append({"chat": chat["name"], "chat_id": chat["id"], "kind": chat["kind"],
+                        "reason": "упоминание" if chat["kind"] == "group" else "личное сообщение", "messages": messages})
+        except Exception:
+            logger.warning("Telegram attention failed for one chat", exc_info=True)
+            out.append({"chat": chat["name"], "chat_id": chat["id"], "error": "Не удалось прочитать этот чат"})
+    return out
+
+
+async def send_voice(chat: dict[str, Any], wav: bytes) -> bool:
+    """Encode original microphone audio to Opus; never synthesize or rewrite it."""
+    import asyncio
+    import io
+    c = await client()
+    if c is None:
+        return False
+    process = await asyncio.create_subprocess_exec("ffmpeg", "-hide_banner", "-loglevel", "error", "-i", "pipe:0",
+                                                  "-vn", "-c:a", "libopus", "-b:a", "32k", "-ac", "1", "-f", "ogg", "pipe:1",
+                                                  stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
+    try:
+        ogg, errors = await asyncio.wait_for(process.communicate(wav), 20)
+    except BaseException:
+        process.kill(); await process.wait(); raise
+    if process.returncode or not ogg.startswith(b"OggS"):
+        raise RuntimeError("Не удалось подготовить оригинальное голосовое сообщение")
+    audio = io.BytesIO(ogg); audio.name = "voice.ogg"
+    await c.send_file(_peer(chat), audio, voice_note=True)
+    return True
 
 
 async def latest(limit_chats: int = 4, tz: Any = None) -> list[dict[str, Any]]:

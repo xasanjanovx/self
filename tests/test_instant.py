@@ -56,6 +56,7 @@ def _speech(seconds: float) -> bytes:
 
 
 def test_instant_call_skips_gemini(monkeypatch, tmp_path):
+    monkeypatch.setattr(phone_live, "INSTANT", True)
     monkeypatch.setenv("DATA_DIR", str(tmp_path))
     ws, gem = FakeWS(), FakeWS()
     sess = phone_live.PhoneLive(_profile(), Persona(lang="ru"), system="", phone_ws=ws, device={})
@@ -80,6 +81,7 @@ def test_instant_call_skips_gemini(monkeypatch, tmp_path):
 
 
 def test_not_a_command_goes_to_gemini_whole(monkeypatch):
+    monkeypatch.setattr(phone_live, "INSTANT", True)
     ws, gem = FakeWS(), FakeWS()
     sess = phone_live.PhoneLive(_profile(), Persona(lang="ru"), system="", phone_ws=ws, device={})
 

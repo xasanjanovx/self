@@ -53,7 +53,10 @@ OWNER_STRICT = (os.getenv("PHONE_OWNER_STRICT") or "1") != "0"  # «только
 # мгновенные команды (bot/instant.py): фразу держим, пока он не замолчит, — локальный распознаватель и разбор ~0.1 с;
 # команда — выполняем сами, без Gemini; нет — отдаём фразу Gemini целиком (задержка ответа почти та же: Gemini всё
 # равно ждёт секунду тишины)
-INSTANT = (os.getenv("PHONE_INSTANT") or "1") != "0"
+# Live receives audio as it arrives, after speech/owner filtering. The legacy
+# local command recognizer buffers whole phrases; keep it an explicit opt-in.
+# PhoneCheap has its own command path and is unaffected by this setting.
+INSTANT = (os.getenv("PHONE_INSTANT") or "0") != "0"
 INSTANT_SILENCE_S = 0.5    # столько тишины после речи — фраза кончилась
 INSTANT_MIN_S = 0.35       # короче — это не команда
 INSTANT_MAX_S = 6.0        # длиннее — это разговор, не команда: сразу в Gemini
@@ -188,7 +191,7 @@ def phone_declarations() -> list[dict[str, Any]]:
 # Он выбрал «всё без разблокировки»: звонки, SMS, Telegram, журнал — сразу. Разблокировка нужна только там, где
 # открывается другое приложение или экран (Android сам не покажет его поверх блокировки).
 NEED_UNLOCK = {"open_app", "open_link", "navigate", "settings_panel", "look", "screen_look", "whatsapp_send", "play_media", "taxi",
-               "call_forwarding", "gallery"}
+               "call_forwarding", "gallery", "take_photo"}
 
 _SKY_ICON = (("гроз", "⛈"), ("снег", "🌨"), ("дожд", "🌧"), ("ливн", "🌧"), ("морос", "🌦"), ("туман", "🌫"), ("пасмур", "☁️"),
              ("облач", "⛅"), ("ясн", "☀️"))
@@ -210,6 +213,8 @@ def result_card(name: str, args: dict[str, Any], result: dict[str, Any]) -> dict
         return {"icon": "✉️", "title": "Отправить?", "subtitle": str(result.get("ask_exactly") or "")[:160], "accent": "confirm"}
     if name == "confirm_send" and result.get("ok"):
         return {"icon": "✅", "title": "Отправлено", "subtitle": str(result.get("to") or "")}
+    if name == "confirm_send" and result.get("status") == "submitted":
+        return {"icon": "✉️", "title": "Отправляю", "subtitle": str(result.get("to") or "")}
     if name == "add_reminder" and isinstance(result.get("added"), dict):
         r = result["added"]
         return {"icon": "🔔", "title": "Напомню", "subtitle": " ".join(str(r.get(k) or "") for k in ("time", "text") if r.get(k)).strip()[:120]}
@@ -240,6 +245,8 @@ class PhoneLive(_Session):
         super().__init__(profile, persona, mode="phone", system=system)
         self.phone_ws = phone_ws
         self.turn = phone.PhoneTurn(uid=self.uid, device=device)
+        self.turn.input_kind = "voice"
+        self.turn.emit = self.to_phone
         self.runner = phone.make_runner(self.turn)
         self._phone_lock = asyncio.Lock()
         self._gem_lock = self._send_lock
@@ -332,7 +339,9 @@ class PhoneLive(_Session):
         if not self._ibuf:
             return []
         quiet = time.monotonic() - self.gate.last_voice
-        too_long = self._ibuf_s >= INSTANT_MAX_S
+        from . import cache
+        recording = bool(cache.get(self.uid, ("telegram_voice_recording",)))
+        too_long = self._ibuf_s >= (60 if recording else INSTANT_MAX_S)
         if self.gate.active and quiet < INSTANT_SILENCE_S and not too_long:
             return []  # фраза ещё идёт
         audio, self._ibuf, self._ibuf_s = b"".join(self._ibuf), [], 0.0
@@ -345,6 +354,15 @@ class PhoneLive(_Session):
 
     async def _try_instant(self, gem, audio: bytes) -> bool:  # noqa: ANN001
         from . import instant, wakeword
+
+        recorded = await phone.capture_voice_segment(self.turn, pcm_to_wav(audio, INPUT_RATE))
+        if recorded is not None:
+            if recorded:
+                await self.say_text(gem, f"[Скажи дословно результат записи: {recorded}]")
+            else:
+                await self.to_phone({"type": "status", "text": "Голос записан. Можно продолжить или сказать «отправь»."})
+                await self.to_phone({"type": "turn_complete"})
+            return True
 
         try:
             heard = await wakeword.check(pcm_to_wav(audio, INPUT_RATE))
@@ -619,7 +637,7 @@ class PhoneLive(_Session):
         responses = []
         for call in calls:
             name, args, cid = str(call.get("name")), call.get("args") or {}, call.get("id")
-            if name == "phone_call" and not self._named(args):
+            if name in {"phone_call", "telegram_call"} and not self._named(args):
                 # 26.09: «вызови такси» → звонок папе. Звонок уходит сразу — без его слов не звоним, а переспрашиваем
                 logger.info("phone live: звонок «%s» не прозвучал в его словах — переспрос", args.get("who"))
                 journal.miss(self.uid, "wrong_call", f"модель хотела позвонить «{args.get('who')}», а он сказал «{' '.join(self.user_lines[-1:] + [''.join(self._in_text)])[:120]}»")
@@ -693,8 +711,9 @@ async def exec_tool(sess, name: str, args: dict[str, Any]) -> dict[str, Any]:  #
 PHONE_TASK_SYSTEM = (
     "Ты исполнитель команд на Android-телефоне владельца для голосового ассистента JES. Выполни просьбу своими инструментами "
     "сразу, без уточнений: кому звонить/писать — инструмент сам выбирает лучшее совпадение, в variants — другие написания и "
-    "родственные слова (мама → ойи, онам, ona, oyijon). Текст сообщения — от первого лица владельца, как он продиктовал "
-    "(узбекский — латиницей). Если инструмент вернул ask_exactly — больше ничего не делай. В конце — одна короткая фраза-итог "
+    "родственные слова (мама → ойи, онам, ona, oyijon). В сообщении исправляй ошибки, улучшай формулировку и выбирай тон по просьбе и контексту, сохраняя смысл "
+    "и язык владельца (узбекский — латиницей), без выдуманных фактов. На заблокированном телефоне произноси только имя получателя, без содержания. "
+    "Если инструмент вернул ask_exactly — больше ничего не делай. В конце — одна короткая фраза-итог "
     "для ассистента (что сделано или что не вышло), без списков и markdown; на вопросы («кто звонил», «что написали», «курс») — "
     "ответ по существу одной-двумя фразами."
 )
@@ -846,7 +865,8 @@ async def run(uid: int, phone_ws, hello: dict[str, Any]) -> None:  # noqa: ANN00
     where.from_device(uid, device)  # 29.09: где он в начале разговора
     persona = await services.persona(uid)
     _modes[uid] = persona.voice_mode
-    economy = persona.voice_mode != "live" or not billing.live_allowed("phone")
+    command_first = bool(device.get("command_first_v1")) and not billing.live_forced()
+    economy = command_first or persona.voice_mode != "live" or not billing.live_allowed("phone")
     meter = billing.start_session("phone", "economy" if economy else "live")
     info: dict[str, Any] = {}
     try:

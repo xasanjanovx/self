@@ -584,6 +584,7 @@ def set_gcp(
         val = round(max(0.0, float(credit_left_usd)), 2)
         gcp["credit_left_usd"] = val
         gcp["credit_left_at"] = _today()
+        gcp["credit_left_api_day_usd"] = float((st.get("days", {}).get(_today()) or {}).get("vertex_usd") or 0)
         gcp["snapshot_at"] = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
         gcp["snapshot_vertex_total"] = round(vertex_spent()["total"], 4)
         cur_total = float(gcp.get("credit_total_usd") or gcloud.TRIAL_USD)
@@ -660,7 +661,7 @@ def gcp_full_status(
     # Решаем, какой источник свежее: BigQuery или ручная сверка пользователя
     snap_at = str(gcp.get("snapshot_at") or gcp.get("credit_left_at") or "")
     bq_export_at = str((valid_bq or {}).get("last_export_at") or (valid_bq or {}).get("as_of") or "")
-    bq_charged = float((valid_bq or {}).get("charged_usd") or 0.0) if valid_bq else 0.0
+    bq_charged = max(0.0, float((valid_bq or {}).get("net_cost_usd") if (valid_bq or {}).get("net_cost_usd") is not None else ((valid_bq or {}).get("charged_usd") or 0.0))) if valid_bq else 0.0
     prefer_snapshot = bool(
         has_snapshot
         and (
@@ -679,7 +680,7 @@ def gcp_full_status(
         export_since = valid_bq.get("export_since")
         services = list(valid_bq.get("services") or [])
         bq_promo_used = max(0.0, float((valid_bq.get("credit") or {}).get("used_usd") or 0.0))
-        bq_paid_used = max(0.0, float(valid_bq.get("charged_usd") or 0.0))
+        bq_paid_used = bq_charged
         # Если в боте были свежие траты Vertex сегодня, которые ещё не дошли до BigQuery
         bq_today_api = float((valid_bq.get("today") or {}).get("api_usd") or 0.0)
         live_delta = max(0.0, v["today"] - bq_today_api)

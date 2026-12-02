@@ -264,6 +264,35 @@ async def verify(uid: int, wav: bytes) -> dict[str, Any]:
             "threshold": z_thr if z is not None and z_thr is not None else data["threshold"], "_emb": e}
 
 
+async def verify_continuous(uid: int, wav: bytes, original: dict[str, Any]) -> dict[str, Any]:
+    """Long wake+command: require BOTH independent halves to pass existing owner thresholds.
+
+    Never accept just a familiar wake prefix followed by another speaker. No threshold
+    reduction, extra bank learning or per-frame 'best score' selection is performed.
+    """
+    x = trim_silence(pcm16k(wav))
+    if not RATE * 1.6 <= len(x) <= RATE * 8:
+        return original
+    def clip(part):
+        import numpy as np
+        out = io.BytesIO()
+        with wave.open(out, "wb") as f:
+            f.setnchannels(1); f.setsampwidth(2); f.setframerate(RATE)
+            f.writeframes((np.clip(part, -1, 1) * 32767).astype("<i2").tobytes())
+        return out.getvalue()
+    mid = len(x) // 2
+    first, second = await asyncio.gather(verify(uid, clip(x[:mid])), verify(uid, clip(x[mid:])))
+    if not (first.get("ok") and second.get("ok") and first.get("_emb") is not None and second.get("_emb") is not None):
+        return original
+    similarity = float(first["_emb"] @ second["_emb"])
+    if similarity < .65:
+        return original
+    logger.info("voiceprint: continuous phrase verified in both halves, similarity %.3f", similarity)
+    # Retain the full-utterance embedding for conversation checks, but never bank
+    # this recovered sample as an independently trusted enrollment recording.
+    return {**original, "ok": True, "sure": False, "continuous": True, "_emb": first["_emb"]}
+
+
 # «Банк» — его голос в жизни: уверенно подтверждённые «Джес» и фразы разговора с этого телефона (не больше 24,
 # не чаще раза в 30 с). Растёт сам — проверка подстраивается под то, как он звучит на самом деле, а не только на записи.
 Z_SURE_MARGIN = 0.5      # нормированная выше порога на столько — это он, даже при низкой сырой похожести…
