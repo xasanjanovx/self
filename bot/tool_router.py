@@ -70,7 +70,7 @@ DOMAIN_TOOLS: dict[str, set[str]] = {
     },
     "vacancy_channel": {
         "vacancy_status", "vacancy_toggle", "vacancy_check_now",
-        "vacancy_list_queue", "vacancy_regenerate_banner", "vacancy_publish_now",
+        "vacancy_list_queue", "vacancy_regenerate_banner", "vacancy_publish_now", "vacancy_schedule",
     },
     "media_gen": {
         "generate_image", "edit_image", "expect_photo",

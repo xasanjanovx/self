@@ -14,6 +14,7 @@ from .. import categories as cats
 from .. import emoji as pe
 from .. import export as export_mod
 from .. import finance as fin
+from .. import rich_post
 from .. import services
 from .. import ui
 from ..context import ai, db
@@ -26,7 +27,19 @@ from ..keyboards import (
 )
 from ..profile import Profile, h
 from ..states import BotStates
-from .common import answer_now, get_photo_bytes, get_profile, message_text, remember_panel, safe_delete, safe_edit, show_panel, show_progress
+from .common import (
+    answer_now,
+    get_photo_bytes,
+    get_profile,
+    message_text,
+    remember_panel,
+    safe_delete,
+    safe_edit,
+    safe_edit_rich,
+    show_panel,
+    show_progress,
+    show_rich_panel,
+)
 from .finance import render_panel
 
 router = Router(name="finance_extra")
@@ -67,11 +80,12 @@ async def render_budgets(target: Message | CallbackQuery, state: FSMContext, pro
     await state.set_state(BotStates.waiting_finance_input)
     await state.update_data(budget_category=None)
     kb = finance_budgets_keyboard(limits, profile.lang)
+    rich_html = rich_post.ui_html_to_rich(text)
     if isinstance(target, CallbackQuery):
         await remember_panel(target, state)
-        await safe_edit(target, text, kb)
+        await safe_edit_rich(target, rich_html, kb, fallback_text=text)
     else:
-        await show_panel(target, state, text, kb)
+        await show_rich_panel(target, state, rich_html, kb, fallback_text=text)
 
 
 @router.callback_query(F.data == "finance:budgets")
@@ -170,11 +184,12 @@ async def render_recurring(target: Message | CallbackQuery, state: FSMContext, p
         text += f"\n\n{notice}"
     await state.set_state(BotStates.waiting_recurring_input)
     kb = finance_recurring_keyboard(items, profile.lang)
+    rich_html = rich_post.ui_html_to_rich(text)
     if isinstance(target, CallbackQuery):
         await remember_panel(target, state)
-        await safe_edit(target, text, kb)
+        await safe_edit_rich(target, rich_html, kb, fallback_text=text)
     else:
-        await show_panel(target, state, text, kb)
+        await show_rich_panel(target, state, rich_html, kb, fallback_text=text)
 
 
 @router.callback_query(F.data == "finance:recurring")

@@ -363,7 +363,140 @@ def markdown_to_rich_html(text: str, *, title: str | None = None, footer_html: s
     return pe.premiumize(out) or out
 
 
+_CARD_RE = re.compile(r"^(.*?)\n(<blockquote(?:\s+expandable)?>)(.*?)</blockquote>$", re.S)
+_HERO_MONEY_RE = re.compile(r"^(?:💼|<tg-emoji[^>]*>💼</tg-emoji>)\s*<b>(.+?)</b>$")
+_HERO_KCAL_RE = re.compile(
+    r"^(?:(?:🔥|🍽|<tg-emoji[^>]*>[^<]+</tg-emoji>)\s*)?<b>([\d\s]+)</b>\s*/\s*([\d\s]+)\s*(ккал|kkal|kcal)$",
+    re.I,
+)
+
+
+def _strip_outer_b(s: str) -> str:
+    return re.sub(r"</?b>", "", s).strip()
+
+
+def ui_html_to_rich(classic_html: str, *, hero_lines: tuple[str, ...] = ()) -> str:
+    """Преобразует любой экран на `ui.title` + `ui.card` + `ui.join` в единый Telegram Rich Article (без фото):
+      • заголовок `ui.title` → крупный `<h1>` + курсивный подзаголовок `<p><i>...</i></p>`
+      • карточки `ui.card` → подзаголовок `<h3>` + аккуратный `<blockquote>` (с `<br>`)
+      • ключевые цифры (баланс, калории, или переданные `hero_lines`) → крупный `<h2><mark><b>...</b></mark></h2>`
+      • все эмодзи автоматически переводятся в премиум `<tg-emoji>`
+    """
+    raw = (classic_html or "").strip()
+    if not raw:
+        return "<p>—</p>"
+    chunks = [c.strip() for c in raw.split("\n\n") if c.strip()]
+    out: list[str] = []
+    hero_set = {x.strip() for x in hero_lines if x and x.strip()}
+
+    for idx, chunk in enumerate(chunks):
+        m_card = _CARD_RE.match(chunk)
+        if m_card:
+            head, q_open, q_body = m_card.group(1).strip(), m_card.group(2), m_card.group(3).strip()
+            if head:
+                out.append(f"<h3>{_strip_outer_b(head)}</h3>")
+            lines = q_body.splitlines()
+            # Выделяем первую строку-KPI крупным <h2><mark> (например баланс в Финансах или калории в Питании)
+            promoted: list[str] = []
+            rest: list[str] = []
+            for ln in lines:
+                s = ln.strip()
+                m_money = _HERO_MONEY_RE.match(s)
+                m_kcal = _HERO_KCAL_RE.match(s)
+                if m_money and not promoted:
+                    promoted.append(f"<h2><mark><b>{m_money.group(1)}</b></mark></h2>")
+                elif m_kcal and not promoted:
+                    promoted.append(f"<h2><mark><b>{m_kcal.group(1).strip()}</b> / {m_kcal.group(2).strip()} {m_kcal.group(3)}</mark></h2>")
+                elif s in hero_set and not promoted:
+                    promoted.append(f"<h2><mark><b>{_strip_outer_b(s)}</b></mark></h2>")
+                else:
+                    rest.append(ln)
+            out.extend(promoted)
+            while rest and not rest[0].strip():
+                rest.pop(0)
+            if rest:
+                out.append(q_open + "<br>".join(rest) + "</blockquote>")
+            continue
+
+        if idx == 0:
+            lines = chunk.splitlines()
+            first = lines[0].strip()
+            if "<b>" in first:
+                out.append(f"<h1>{_strip_outer_b(first)}</h1>")
+                if len(lines) > 1:
+                    sub = "<br>".join(ln.strip() for ln in lines[1:] if ln.strip())
+                    if sub:
+                        out.append(f"<p>{sub}</p>")
+                continue
+
+        if chunk.startswith("<blockquote"):
+            out.append(chunk.replace("\n", "<br>"))
+        else:
+            out.append("<p>" + chunk.replace("\n", "<br>") + "</p>")
+
+    res = "\n".join(out) or f"<p>{raw}</p>"
+    return pe.premiumize(res) or res
+
+
+def brief_to_rich_html(text: str) -> str:
+    """Преобразовать утреннюю или вечернюю сводку (bot/digest.py) в Telegram Rich Article (без фото).
+
+    Первая строка — крупный заголовок <h1>, строка с суммой/калориями — <h2><mark>,
+    пункты внимания — аккуратный <blockquote> с премиум-эмодзи.
+    """
+    raw = (text or "").strip()
+    if not raw:
+        return "<p>—</p>"
+    lines = [ln.strip() for ln in raw.splitlines() if ln.strip()]
+    out: list[str] = []
+    idx = 0
+    if lines:
+        out.append(f"<h1>{_strip_outer_b(lines[0])}</h1>")
+        idx = 1
+    if idx < len(lines) and any(lines[idx].startswith(p) for p in ("💼", "💸", "🍽")):
+        out.append(f"<h2><mark><b>{_strip_outer_b(lines[idx])}</b></mark></h2>")
+        idx += 1
+    rest = lines[idx:]
+    if rest:
+        out.append("<blockquote>" + "<br>".join(rest) + "</blockquote>")
+    res = "\n".join(out)
+    return pe.premiumize(res) or res
+
+
+def alert_to_rich_html(text: str, *, lang: str = "ru", critical: bool = False) -> str:
+    """Оформить одиночную проактивную подсказку в Rich-стиле (без фото)."""
+    raw = (text or "").strip()
+    if not raw:
+        return "<p>—</p>"
+    uz = lang == "uz"
+    lines = [ln.strip() for ln in raw.splitlines() if ln.strip()]
+    if len(lines) >= 2 and "<b>" in lines[0]:
+        head = _strip_outer_b(lines[0])
+        body = "<br>".join(lines[1:])
+        res = f"<h1>{head}</h1>\n<blockquote>{body}</blockquote>"
+    else:
+        title = ("⚠️ Muhim" if uz else "⚠️ Важно") if critical else ("💡 JES eslatmasi" if uz else "💡 Подсказка JES")
+        body = "<br>".join(lines)
+        res = f"<h1>{title}</h1>\n<blockquote>{body}</blockquote>"
+    return pe.premiumize(res) or res
+
+
+def merged_alerts_rich_html(texts: list[str], *, lang: str = "ru") -> str:
+    """Склеить несколько проактивных подсказок за один проход в ОДНУ чистую Rich-карточку."""
+    cleaned = [t.strip() for t in texts if t and t.strip()]
+    if not cleaned:
+        return "<p>—</p>"
+    if len(cleaned) == 1:
+        return alert_to_rich_html(cleaned[0], lang=lang)
+    uz = lang == "uz"
+    head = "💡 JES eslatmalari" if uz else "💡 Подсказки JES"
+    blocks = ["<blockquote>" + "<br>".join(ln.strip() for ln in t.splitlines() if ln.strip()) + "</blockquote>" for t in cleaned]
+    res = f"<h1>{head}</h1>\n" + "\n".join(blocks)
+    return pe.premiumize(res) or res
+
+
 __all__ = [
     "format_vacancy_rich_html", "send_rich_message", "edit_rich_message", "send_rich_vacancy",
-    "should_render_rich", "markdown_to_rich_html",
+    "should_render_rich", "markdown_to_rich_html", "ui_html_to_rich",
+    "brief_to_rich_html", "alert_to_rich_html", "merged_alerts_rich_html",
 ]

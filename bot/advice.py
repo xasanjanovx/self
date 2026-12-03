@@ -171,7 +171,11 @@ async def maybe_send(bot, profile: Profile) -> bool:  # noqa: ANN001
     kb = InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="▶️ " + profile.tr("Продолжить урок", "Darsni davom ettirish"), url=tip.url)]]) if tip.url else None
     from . import screen as screen_mod
 
-    await screen_mod.send_note(bot, uid, "💡 " + text, kb, ttl=4 * 3600, parse_mode="HTML")   # исчезает при нажатии кнопки и через 4 часа
+    rich_html = f"<h1>💡 {profile.tr('Совет JES', 'JES maslahati')}</h1>\n<blockquote>{text}</blockquote>"
+    await screen_mod.send_rich_note(
+        bot, uid, rich_html, kb,
+        fallback_text="💡 " + text, ttl=4 * 3600, parse_mode="HTML",
+    )   # исчезает при нажатии кнопки и через 4 часа
     logger.info("advice: совет %s отправлен %s (%d/%d сегодня)", tip.key, uid, len(st["keys"]), MAX_PER_DAY)
     return True
 

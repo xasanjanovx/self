@@ -235,7 +235,11 @@ async def morning(profile: Profile) -> str | None:
     except Exception:
         logger.debug("digest: ежедневные дела", exc_info=True)
     items += await goal_items(profile, evening=False)
-    name = h(profile.first_name or ("Do`st" if uz else "друг"))
+    raw_name = (profile.first_name or "").strip()
+    if access.is_owner(profile.telegram_id) or len(raw_name) <= 1:
+        name = "shef" if uz else "шеф"
+    else:
+        name = h(raw_name)
     return render(f"🌅 <b>{'Xayrli tong' if uz else 'Доброе утро'}, {name}</b>",
                   f"💼 {fin.fmt_money(snap.wallet)} {profile.currency}", items, limit=MORNING_MAX)
 

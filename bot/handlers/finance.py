@@ -17,6 +17,7 @@ from .. import cache
 from .. import charts as charts_mod
 from .. import emoji as pe
 from .. import finance as fin
+from .. import rich_post
 from .. import screen as screen_mod
 from .. import services
 from .. import ui
@@ -42,7 +43,9 @@ from .common import (
     remember_panel,
     safe_delete,
     safe_edit,
+    safe_edit_rich,
     show_panel,
+    show_rich_panel,
     show_progress,
     transcribe_audio,
 )
@@ -180,14 +183,15 @@ async def render_panel(target: Message | CallbackQuery, state: FSMContext, profi
     text, labels, quick = await build_panel(profile)
     if notice:
         text += f"\n\n{notice}"
+    rich_html = rich_post.ui_html_to_rich(text)
     await state.set_state(BotStates.waiting_finance_input)
     await state.update_data(pending_finance_items=None, pending_finance_source=None, quick_ops=quick)
     kb = finance_panel_keyboard(labels, profile.lang)
     if isinstance(target, CallbackQuery):
         await remember_panel(target, state)
-        await safe_edit(target, text, kb)
+        await safe_edit_rich(target, rich_html, kb, fallback_text=text)
     else:
-        await show_panel(target, state, text, kb)
+        await show_rich_panel(target, state, rich_html, kb, fallback_text=text)
 
 
 @router.callback_query(F.data == "menu:finance")
@@ -624,7 +628,8 @@ async def cb_ops(callback: CallbackQuery, state: FSMContext) -> None:
     lines += ["", "<i>" + ("Tafsilot uchun operatsiyani tanlang." if lang == "uz" else "Выбери операцию для деталей.") + "</i>"]
     await state.set_state(BotStates.waiting_finance_input)
     await remember_panel(callback, state)
-    await safe_edit(callback, "\n".join(lines), finance_operations_keyboard(rows, period, lang))
+    text = "\n".join(lines)
+    await safe_edit_rich(callback, rich_post.ui_html_to_rich(text), finance_operations_keyboard(rows, period, lang), fallback_text=text)
 
 
 def _detail_text(entry: dict[str, Any], profile: Profile) -> str:
@@ -852,7 +857,8 @@ async def cb_stats(callback: CallbackQuery, state: FSMContext) -> None:
     await remember_panel(callback, state)
     if callback.message is not None:
         await screen_mod.drop_chart(callback.bot, callback.message.chat.id)
-    await safe_edit(callback, build_stats_text(stats, profile, limits), finance_stats_keyboard(period.code, profile.lang))
+    classic = build_stats_text(stats, profile, limits)
+    await safe_edit_rich(callback, rich_post.ui_html_to_rich(classic), finance_stats_keyboard(period.code, profile.lang), fallback_text=classic)
 
 
 @router.callback_query(F.data.startswith("finance:chart:"))

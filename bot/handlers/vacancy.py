@@ -93,9 +93,10 @@ def _card_markup(
     if can_publish:
         if is_rich:
             rows = [
-                [_btn("✅ Опубликовать сейчас", "vacancy:publish", style="success"), _btn("💰 Платный пост", "vacancy:paid")],
-                [_btn("🔄 Другой дизайн", "vacancy:img"), _btn("📤 Премиум-пост мне", "vacancy:fwd")],
-                [_btn("🎨 Промпт (ChatGPT)", "vacancy:prompt"), _btn("📝 Новая вакансия", "vacancy:again")],
+                [_btn("✅ Опубликовать сейчас", "vacancy:publish", style="success"), _btn("⏰ В очередь", "vacancy:sched", style="primary")],
+                [_btn("💰 Платный пост", "vacancy:paid"), _btn("🔄 Другой дизайн", "vacancy:img")],
+                [_btn("📤 Премиум-пост мне", "vacancy:fwd"), _btn("🎨 Промпт (ChatGPT)", "vacancy:prompt")],
+                [_btn("📝 Новая вакансия", "vacancy:again")],
             ]
         else:
             rows = [
@@ -393,6 +394,43 @@ async def cb_forward(callback: CallbackQuery, state: FSMContext) -> None:
     from .. import screen as screen_mod
 
     await screen_mod.send_note(callback.bot, chat_id, "📤 Готово — перешли в канал.", ttl=3600)
+
+
+@router.callback_query(F.data == "vacancy:sched")
+async def cb_schedule(callback: CallbackQuery, state: FSMContext) -> None:
+    """Поставить вручную оформленную вакансию в умную очередь (09:30 / 12:30 / 16:00 / 19:00)."""
+    if not _owner_only(callback.from_user.id):
+        await answer_now(callback, "Раздел недоступен", alert=True)
+        return
+    if not settings.vacancy_channel:
+        await answer_now(callback, "Канал не настроен (VACANCY_CHANNEL)", alert=True)
+        return
+    data = await state.get_data()
+    if not data.get("vacancy_data"):
+        await answer_now(callback, "Нет данных вакансии", alert=True)
+        return
+    image = data.get("vacancy_photo_id") or data.get("vacancy_file_id")
+    if image is None:
+        await answer_now(callback, "Без баннера нельзя — нажми «Нарисовать баннер»", alert=True)
+        return
+    vdata = feed.data_from_dict(data["vacancy_data"])
+    chat_id = int(data.get("vacancy_chat_id") or callback.from_user.id)
+    _, slot = feed.queue_manual_vacancy(vdata, image, chat_id=chat_id)
+    when = feed.format_slot_label(slot)
+    for mid in data.get("vacancy_card_ids") or []:
+        try:
+            await callback.bot.delete_message(chat_id, mid)
+        except Exception:
+            pass
+    await state.update_data(vacancy_card_ids=[])
+    await answer_now(callback, f"⏰ В очереди: {when}")
+    from .. import screen as screen_mod
+
+    await screen_mod.send_note(
+        callback.bot, chat_id,
+        f"⏰ <b>Запланировано:</b> {h(vdata.headline)}\nВыйдет в {settings.vacancy_channel} автоматически — <b>{when}</b>.",
+        ttl=60,
+    )
 
 
 @router.callback_query(F.data == "vacancy:publish")

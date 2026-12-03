@@ -106,6 +106,45 @@ async def safe_edit(callback: CallbackQuery, text: str, reply_markup: InlineKeyb
         await screen_mod.show_screen(callback.bot, chat_id, text, reply_markup)
 
 
+async def safe_edit_rich(
+    callback: CallbackQuery,
+    rich_html: str,
+    reply_markup: InlineKeyboardMarkup | None = None,
+    *,
+    fallback_text: str = "",
+) -> None:
+    """Отредактировать экран на месте в Telegram Rich Article (без фото), с откатом на classic HTML."""
+    if callback.message is None:
+        return
+    chat_id = callback.message.chat.id
+    await screen_mod.show_rich_screen(
+        callback.bot,
+        chat_id,
+        rich_html,
+        reply_markup,
+        fallback_text=fallback_text or rich_html,
+        message_id=callback.message.message_id,
+    )
+
+
+async def show_rich_panel(
+    message: Message,
+    state: FSMContext,
+    rich_html: str,
+    reply_markup: InlineKeyboardMarkup | None,
+    *,
+    fallback_text: str = "",
+) -> None:
+    mid = await screen_mod.show_rich_screen(
+        message.bot,
+        message.chat.id,
+        rich_html,
+        reply_markup,
+        fallback_text=fallback_text or rich_html,
+    )
+    await state.update_data(panel_message_id=mid)
+
+
 async def remember_panel(callback: CallbackQuery, state: FSMContext) -> None:
     if callback.message:
         await state.update_data(panel_message_id=callback.message.message_id)
@@ -176,5 +215,6 @@ class Timer:
 
 __all__ = [
     "Profile", "get_profile", "profile_by_id", "set_profile_lang", "h", "answer_now", "safe_delete", "safe_edit",
-    "remember_panel", "show_panel", "show_progress", "message_text", "get_photo_bytes", "transcribe_audio", "Timer",
+    "safe_edit_rich", "remember_panel", "show_panel", "show_rich_panel", "show_progress", "message_text",
+    "get_photo_bytes", "transcribe_audio", "Timer",
 ]

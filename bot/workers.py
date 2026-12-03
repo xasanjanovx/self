@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import time
 from datetime import datetime, timedelta, timezone
 
 from aiogram import Bot
@@ -11,6 +12,7 @@ from aiogram.types import LinkPreviewOptions
 
 from . import access, blocked
 from . import cache
+from . import rich_post
 from . import services
 from .context import db, settings
 from .handlers.common import profile_by_id
@@ -19,7 +21,15 @@ from .reports import build_digest
 
 logger = logging.getLogger(__name__)
 
-NOTE_MIN_AGE_S = 600   # свежее напоминание нельзя стереть нажатием кнопки в первые 10 минут — чтобы он успел его увидеть
+NOTE_MIN_AGE_S = 600          # свежее напоминание нельзя стереть нажатием кнопки в первые 10 минут — чтобы он успел его увидеть
+PROACTIVE_COOLDOWN_S = 90 * 60  # антиспам: не чаще одного некритичного пуша (подсказка/совет) раз в 90 минут
+_CRITICAL_ALERT_PREFIXES = ("debt_today", "debt_overdue", "cashflow_gap")
+_last_hint_at: dict[int, float] = {}
+
+
+def _is_critical_alert(alert) -> bool:  # noqa: ANN001
+    prefix = str(getattr(alert, "key", "") or "").split(":", 1)[0]
+    return bool(getattr(alert, "persistent", False)) or bool(getattr(alert, "copy_text", None)) or prefix in _CRITICAL_ALERT_PREFIXES
 
 
 def _due_key(local_now: datetime, frequency: str) -> str | None:
@@ -46,7 +56,10 @@ async def _send_report(bot: Bot, telegram_id: int, frequency: str, due_key: str)
     from . import screen as screen_mod
 
     if text:
-        await screen_mod.send_note(bot, telegram_id, text, ttl=24 * 3600)
+        await screen_mod.send_rich_note(
+            bot, telegram_id, rich_post.brief_to_rich_html(text),
+            fallback_text=text, ttl=24 * 3600,
+        )
     await db.save_report_preferences(telegram_id, enabled=True, frequency=frequency, last_sent_key=due_key)
     cache.invalidate(telegram_id, "report_prefs")
 
@@ -126,9 +139,12 @@ async def send_morning(bot: Bot, profile, us: dict | None = None, *, late_ok: bo
             p = await services.persona(telegram_id)
             from . import voice_brief
 
-            # «Утро голосом» — Джарвис рассказывает сам; не вышло — обычный текст
+            # «Утро голосом» — Джарвис рассказывает сам; не вышло — Rich-сводка
             if text and not (p.morning_voice and await voice_brief.send(bot, profile, p, text)):
-                await screen_mod.send_note(bot, telegram_id, text, ttl=10 * 3600)
+                await screen_mod.send_rich_note(
+                    bot, telegram_id, rich_post.brief_to_rich_html(text),
+                    fallback_text=text, ttl=10 * 3600,
+                )
         except TelegramForbiddenError:
             logger.info("morning brief skipped: user %s blocked the bot", telegram_id)  # не ошибка — он заблокировал бота
         except Exception:
@@ -201,7 +217,10 @@ async def _brief_tick(bot: Bot) -> None:
                 try:
                     text = await briefs.evening_brief(profile)   # None — ничего важного, молчим (07.10)
                     if text:
-                        await screen_mod.send_note(bot, telegram_id, text, ttl=9 * 3600)   # к утру сама исчезнет
+                        await screen_mod.send_rich_note(
+                            bot, telegram_id, rich_post.brief_to_rich_html(text),
+                            fallback_text=text, ttl=9 * 3600,
+                        )   # к утру сама исчезнет
                 except TelegramForbiddenError:
                     logger.info("evening brief skipped: user %s blocked the bot", telegram_id)
                 except Exception:
@@ -338,9 +357,19 @@ async def _proactive_tick(bot: Bot) -> None:
             logger.exception("proactive collect failed for %s", telegram_id)
             continue
         fresh: list = []
+        critical_items: list[tuple] = []
+        batch_items: list[tuple] = []
+        now_mono = time.monotonic()
+        last_at = _last_hint_at.get(telegram_id)
+        in_cooldown = last_at is not None and (now_mono - last_at) < PROACTIVE_COOLDOWN_S
         for alert in alerts:
             try:
                 if await db.alert_was_sent(telegram_id, alert.key):
+                    continue
+                is_crit = _is_critical_alert(alert)
+                # Антиспам: некритичные подсказки не сыплются подряд — ждём PROACTIVE_COOLDOWN_S,
+                # не помечая их отправленными, чтобы дошли спокойно в следующем окне.
+                if hints_on and not is_crit and in_cooldown:
                     continue
                 await db.mark_alert_sent(telegram_id, alert.key)  # сначала отмечаем — не задвоим при ошибке отправки
                 fresh.append(alert)
@@ -355,6 +384,16 @@ async def _proactive_tick(bot: Bot) -> None:
                     text = render_reply(result.text) if result.text else None
                 if not text:
                     continue
+                if is_crit:
+                    critical_items.append((alert, text))
+                else:
+                    batch_items.append((alert, text))
+            except Exception:
+                logger.exception("proactive alert %s failed for %s", alert.key, telegram_id)
+
+        sent_any = False
+        for alert, text in critical_items:
+            try:
                 if alert.copy_text:
                     kb = InlineKeyboardMarkup(inline_keyboard=[
                         [_btn("📋 " + profile.tr("Скопировать сообщение", "Xabarni nusxalash"), copy_text=alert.copy_text[:256])],
@@ -362,22 +401,48 @@ async def _proactive_tick(bot: Bot) -> None:
                     ])
                 else:
                     kb = back_to_menu_keyboard(profile.lang)
-                if alert.persistent:
-                    await screen_mod.send_note(bot, telegram_id, text, kb, ttl=24 * 3600, sticky=True)   # важный алерт — не исчезнет от случайной кнопки, но уберётся через сутки
-                else:
-                    await screen_mod.send_note(bot, telegram_id, text, kb, ttl=8 * 3600)
-                logger.info("proactive alert %s sent to %s", alert.key, telegram_id)
+                rich_html = rich_post.alert_to_rich_html(text, lang=profile.lang, critical=True)
+                await screen_mod.send_rich_note(
+                    bot, telegram_id, rich_html, kb,
+                    fallback_text=text,
+                    ttl=24 * 3600 if alert.persistent else 8 * 3600,
+                    sticky=bool(alert.persistent),
+                )
+                sent_any = True
+                logger.info("proactive critical alert %s sent to %s", alert.key, telegram_id)
             except Exception:
-                logger.exception("proactive alert %s failed for %s", alert.key, telegram_id)
+                logger.exception("proactive critical send %s failed for %s", alert.key, telegram_id)
+
+        if batch_items:
+            try:
+                texts = [t for _, t in batch_items]
+                keys = [a.key for a, _ in batch_items]
+                rich_html = rich_post.merged_alerts_rich_html(texts, lang=profile.lang)
+                fallback = "\n\n".join(texts)
+                await screen_mod.send_rich_note(
+                    bot, telegram_id, rich_html, back_to_menu_keyboard(profile.lang),
+                    fallback_text=fallback, ttl=8 * 3600,
+                )
+                sent_any = True
+                logger.info("proactive alerts %s merged (%d) and sent to %s", keys, len(keys), telegram_id)
+            except Exception:
+                logger.exception("proactive merged send failed for %s", telegram_id)
+
+        if sent_any:
+            _last_hint_at[telegram_id] = time.monotonic()
+
         try:
             await _maybe_alert_call(profile, fresh)
         except Exception:
             logger.exception("alert call failed for %s", telegram_id)
-        if hints_on and access.is_owner(telegram_id):
+
+        # Совет днём НЕ приходит сразу следом за проактивным пушем или в окне кулдауна (антиспам)
+        if hints_on and access.is_owner(telegram_id) and not sent_any and not in_cooldown:
             try:
                 from . import advice
 
-                await advice.maybe_send(bot, profile)  # 30.09 его выбор: советы днём, не чаще 3 раз
+                if await advice.maybe_send(bot, profile):
+                    _last_hint_at[telegram_id] = time.monotonic()
             except TelegramForbiddenError:
                 pass
             except Exception:

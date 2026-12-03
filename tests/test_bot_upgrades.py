@@ -476,3 +476,177 @@ def test_clear_all_deletes_vacancy_cards_while_menu_navigation_keeps_them(tmp_pa
     assert set(deleted) == {(777, 501), (777, 502)}
     assert feed.load()["queue"]["v1"]["card_ids"] == []
     assert feed.load()["queue"]["v1"]["status"] == "skipped"
+
+
+def test_ui_html_to_rich_and_cloud_rich():
+    from bot import ui
+    from bot.handlers.cloud import render_cloud_rich
+
+    classic = ui.join(
+        ui.title("💰", "Финансы", "декабрь 2026"),
+        ui.card("<b>Баланс</b>", ["💼 <b>2 500 000 сум</b>", "💳 2 000 000 · 💵 500 000"]),
+        ui.card("<b>Питание</b>", ["🔥 <b>1 450</b> / 2 200 ккал", "Б 110 · Ж 45 · У 140"]),
+    )
+    rh = rich_post.ui_html_to_rich(classic)
+    assert "<img " not in rh
+    assert "<h1>" in rh and "Финансы" in rh
+    assert "<h3>Баланс</h3>" in rh
+    assert "<h2><mark><b>2 500 000 сум</b></mark></h2>" in rh
+    assert "<h2><mark><b>1 450</b> / 2 200 ккал</mark></h2>" in rh
+    assert "<blockquote>" in rh
+    assert "<tg-emoji " in rh
+
+    from datetime import date
+    from bot import billing
+
+    full = billing.gcp_full_status(today=date(2026, 12, 3))
+    cloud_rh = render_cloud_rich(full, "ru")
+    assert "<img " not in cloud_rh
+    assert "<h1>" in cloud_rh and "Google Cloud" in cloud_rh
+    assert "<h2><mark>" in cloud_rh and "$" in cloud_rh
+    assert "$30" in cloud_rh
+    assert "<tg-emoji " in cloud_rh
+
+
+def test_brief_and_merged_alerts_rich_html():
+    morning = "🌅 <b>Доброе утро, шеф</b>\n💼 2 500 000 сум\n⏳ Алишер 500 000: возврат 05.12\n📝 Сегодня (2): Отчёт"
+    rh = rich_post.brief_to_rich_html(morning)
+    assert "<img " not in rh
+    assert "<h1>" in rh and "Доброе утро, шеф" in rh
+    assert "<h2><mark><b>" in rh and "2 500 000" in rh
+    assert "<blockquote>" in rh and "Алишер" in rh and "<br>" in rh
+    assert "<tg-emoji " in rh
+
+    merged = rich_post.merged_alerts_rich_html(
+        ["🎯 Цель отстаёт на 200 000 сум", "🍽 Сегодня съедено мало белка"],
+        lang="ru",
+    )
+    assert "<h1>" in merged and "Подсказки JES" in merged
+    assert merged.count("<blockquote>") == 2
+    assert "<tg-emoji " in merged
+
+
+def test_vacancy_peak_slots_and_pinned_publish_due(tmp_path, monkeypatch):
+    from datetime import datetime, timedelta, timezone
+    from bot import vacancy_feed as feed
+    from bot.handlers import vacancy_feed as vf_handler
+
+    monkeypatch.setenv("DATA_DIR", str(tmp_path))
+    feed.reset_cache()
+
+    tz = timezone(timedelta(hours=5))
+    # 10:00 Tashkent -> next peak slots should be 12:30, 16:00, 19:00, then next day 09:30
+    base_ts = datetime(2026, 12, 3, 10, 0, tzinfo=tz).timestamp()
+    slot1 = feed.next_peak_slot(now_ts=base_ts)
+    dt1 = datetime.fromtimestamp(slot1, tz=tz)
+    assert (dt1.hour, dt1.minute) == (12, 30)
+
+    st = feed.load()
+    c1 = {"id": "c1", "status": "carded", "source": "src", "data": {"title": "Продавец", "salary": "5 млн", "contact": "+998901112233"}}
+    c2 = {"id": "c2", "status": "carded", "source": "src", "data": {"title": "Водитель", "salary": "6 млн", "contact": "+998901112244"}}
+    st["queue"]["c1"] = c1
+    st["queue"]["c2"] = c2
+    feed.save()
+
+    monkeypatch.setattr(feed.time, "time", lambda: base_ts)
+    t1 = feed.schedule_candidate(c1)
+    t2 = feed.schedule_candidate(c2)
+    assert datetime.fromtimestamp(t1, tz=tz).strftime("%H:%M") == "12:30"
+    assert datetime.fromtimestamp(t2, tz=tz).strftime("%H:%M") == "16:00"
+    assert feed.get_candidate("c1")["pinned_slot"] is True
+    assert "сегодня в 12:30" in feed.format_slot_label(t1, now_ts=base_ts)
+
+    # Manual vacancy queueing allocates the third free slot (19:00)
+    from bot.ai import VacancyData
+    vdata = VacancyData(
+        headline="Бариста", intro=None, company="Coffee",
+        region_tag="#TOSHKENT", address=None, salary="4 млн", schedule=None,
+    )
+    c3, t3 = feed.queue_manual_vacancy(vdata, b"img-bytes", chat_id=42)
+    assert datetime.fromtimestamp(t3, tz=tz).strftime("%H:%M") == "19:00"
+    assert c3["pinned_slot"] is True
+
+    # publish_due MUST NOT publish pinned_slot candidates before their peak time even when hold_left() == 0
+    published = []
+
+    async def fake_publish(bot, cand):
+        published.append(cand["id"])
+        cand["status"] = "published"
+        return [101], 101
+
+    from dataclasses import replace as dc_replace
+
+    monkeypatch.setattr(vf_handler, "settings", dc_replace(vf_handler.settings, vacancy_channel="@ishdasiz"))
+    monkeypatch.setattr(vf_handler, "owner_id", lambda: None)
+    monkeypatch.setattr(vf_handler, "publish_candidate", fake_publish)
+    monkeypatch.setattr(feed, "publish_gate", lambda **kw: (True, "", 0.0))
+    monkeypatch.setattr(vf_handler.time, "time", lambda: base_ts + 60)  # 10:01 — before 12:30!
+    assert asyncio.run(vf_handler.publish_due(object())) == 0
+    assert published == []
+
+    # At 12:31 — ONLY c1 (12:30) publishes; c2 (16:00) and c3 (19:00) still wait!
+    monkeypatch.setattr(vf_handler.time, "time", lambda: t1 + 60)
+    assert asyncio.run(vf_handler.publish_due(object())) == 1
+    assert published == [c1["id"]]
+
+
+def test_proactive_tick_merges_alerts_and_suppresses_back_to_back_advice(monkeypatch):
+    from bot import advice, proactive, screen as screen_mod, services, workers
+    from bot.profile import Profile
+
+    workers._last_hint_at.clear()
+    sent_notes: list[dict] = []
+    advice_calls: list[int] = []
+    marked_keys: set[str] = set()
+
+    async def fake_send_rich_note(bot, chat_id, rich_html, reply_markup=None, **kwargs):
+        sent_notes.append({"chat_id": chat_id, "rich_html": rich_html, **kwargs})
+        return len(sent_notes)
+
+    async def fake_advice(bot, profile):
+        advice_calls.append(profile.telegram_id)
+        return True
+
+    async def fake_collect(profile):
+        return [
+            proactive.Alert(key="goal_day:1", text="🎯 До цели осталось 300 000 сум"),
+            proactive.Alert(key="nutri_low:1", text="🍽 Мало белка сегодня"),
+        ]
+
+    monkeypatch.setattr(workers.db, "available", lambda name: True)
+    monkeypatch.setattr(workers.access, "user_ids", lambda: [42])
+    monkeypatch.setattr(workers.access, "is_owner", lambda uid: uid == 42)
+    monkeypatch.setattr(workers, "profile_by_id", lambda uid: asyncio.sleep(
+        0, result=Profile(telegram_id=uid, lang="ru", tz_name="Asia/Tashkent", currency="сум", first_name="x", username="x")
+    ))
+    monkeypatch.setattr(services, "user_settings", lambda uid: asyncio.sleep(0, result={"proactive": True}))
+    monkeypatch.setattr(proactive, "collect", fake_collect)
+    monkeypatch.setattr(workers.db, "alert_was_sent", lambda uid, key: asyncio.sleep(0, result=key in marked_keys))
+    monkeypatch.setattr(workers.db, "mark_alert_sent", lambda uid, key: asyncio.sleep(0, result=marked_keys.add(key)))
+    monkeypatch.setattr(workers, "_maybe_alert_call", lambda p, f: asyncio.sleep(0, result=False))
+    monkeypatch.setattr(screen_mod, "send_rich_note", fake_send_rich_note)
+    monkeypatch.setattr(advice, "maybe_send", fake_advice)
+    from bot import debt_tasks
+    monkeypatch.setattr(debt_tasks, "sync_safe", lambda p: asyncio.sleep(0))
+
+    # Tick 1: 2 non-critical alerts -> merged into ONE Rich card, AND advice is suppressed!
+    asyncio.run(workers._proactive_tick(object()))
+    assert len(sent_notes) == 1
+    assert sent_notes[0]["rich_html"].count("<blockquote>") == 2
+    assert advice_calls == []
+
+    # Tick 2 right after (within cooldown): non-critical alert deferred, advice still suppressed,
+    # BUT critical cashflow_gap alert goes through immediately!
+    async def fake_collect_2(profile):
+        return [
+            proactive.Alert(key="spike:2", text="💸 Необычная трата"),
+            proactive.Alert(key="cashflow_gap:2", text="⚠️ Кассовый разрыв 1 000 000 сум", persistent=True),
+        ]
+
+    monkeypatch.setattr(proactive, "collect", fake_collect_2)
+    asyncio.run(workers._proactive_tick(object()))
+    assert len(sent_notes) == 2
+    assert "Кассовый разрыв" in sent_notes[1]["rich_html"]
+    assert sent_notes[1]["sticky"] is True
+    assert "spike:2" not in marked_keys   # deferred, not lost!
+    assert advice_calls == []

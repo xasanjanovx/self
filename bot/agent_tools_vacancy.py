@@ -216,4 +216,35 @@ async def _vacancy_publish_now(ctx: ToolContext, a: dict[str, Any]) -> dict[str,
     }
 
 
-__all__ = ["_vacancy_status", "_vacancy_toggle", "_vacancy_list_queue", "_vacancy_check_now", "_vacancy_regen", "_vacancy_publish_now"]
+@tool(
+    "vacancy_schedule",
+    "Поставить вакансию из очереди в умное авто-расписание публикаций @ishdasiz на ближайший свободный пиковый слот (09:30 / 12:30 / 16:00 / 19:00).",
+    {"vacancy_id": P("STRING", "id вакансии из vacancy_list_queue; если пусто — берёт текущую открытую карточку")},
+)
+async def _vacancy_schedule(ctx: ToolContext, a: dict[str, Any]) -> dict[str, Any]:
+    if err := _require_owner(ctx):
+        return err
+    if not settings.vacancy_channel:
+        return {"error": "канал VACANCY_CHANNEL не настроен"}
+    from .handlers import vacancy_feed as vf_h
+
+    cand = _pick_candidate(_str(a.get("vacancy_id")))
+    if not cand or cand.get("status") in {"published", "scheduled"}:
+        return {"error": "нет подходящей вакансии для постановки в очередь"}
+    slot = feed.schedule_candidate(cand)
+    try:
+        await vf_h._delete_card(bot_instance(), cand)
+    except Exception:
+        pass
+    return {
+        "ok": True,
+        "id": cand["id"],
+        "headline": (cand.get("data") or {}).get("headline"),
+        "scheduled_for": feed.format_slot_label(slot),
+    }
+
+
+__all__ = [
+    "_vacancy_status", "_vacancy_toggle", "_vacancy_list_queue", "_vacancy_check_now",
+    "_vacancy_regen", "_vacancy_publish_now", "_vacancy_schedule",
+]

@@ -19,6 +19,7 @@ from .. import cache
 from .. import finance as fin
 from .. import goal_ideas, goal_steps
 from .. import goals as goals_mod
+from .. import rich_post
 from .. import services
 from .. import tasks as tasks_mod
 from .. import ui
@@ -27,7 +28,7 @@ from ..context import db
 from ..keyboards import goal_detail_keyboard, goals_keyboard, notes_keyboard, tasks_keyboard
 from ..profile import Profile, h
 from ..states import BotStates
-from .common import answer_now, get_profile, remember_panel, safe_delete, safe_edit, show_panel, show_progress, transcribe_audio
+from .common import answer_now, get_profile, remember_panel, safe_delete, safe_edit, safe_edit_rich, show_panel, show_rich_panel, show_progress, transcribe_audio
 
 router = Router(name="assistant")
 logger = logging.getLogger(__name__)
@@ -84,11 +85,12 @@ async def render_tasks(target: Message | CallbackQuery, state: FSMContext, profi
     await state.set_state(BotStates.waiting_task_input)
     await state.update_data(tasks_done_view=done_view)
     kb = tasks_keyboard(rows, profile.lang, done_view=done_view)
+    rich_html = rich_post.ui_html_to_rich(text)
     if isinstance(target, CallbackQuery):
         await remember_panel(target, state)
-        await safe_edit(target, text, kb)
+        await safe_edit_rich(target, rich_html, kb, fallback_text=text)
     else:
-        await show_panel(target, state, text, kb)
+        await show_rich_panel(target, state, rich_html, kb, fallback_text=text)
 
 
 @router.callback_query(F.data == "menu:tasks")
@@ -163,7 +165,8 @@ async def cb_notes(callback: CallbackQuery, state: FSMContext) -> None:
     await state.set_state(BotStates.waiting_task_input)
     await state.update_data(tasks_done_view=False)
     await remember_panel(callback, state)
-    await safe_edit(callback, ui.join(header, body), notes_keyboard(notes, profile.lang))
+    classic = ui.join(header, body)
+    await safe_edit_rich(callback, rich_post.ui_html_to_rich(classic), notes_keyboard(notes, profile.lang), fallback_text=classic)
 
 
 @router.callback_query(F.data.startswith("note:del:"))
@@ -301,11 +304,12 @@ async def render_goals(target: Message | CallbackQuery, state: FSMContext, profi
         text += f"\n\n{notice}"
     await state.set_state(BotStates.waiting_goal_input)
     kb = goals_keyboard(goals, profile.lang, ideas=ideas)
+    rich_html = rich_post.ui_html_to_rich(text)
     if isinstance(target, CallbackQuery):
         await remember_panel(target, state)
-        await safe_edit(target, text, kb)
+        await safe_edit_rich(target, rich_html, kb, fallback_text=text)
     else:
-        await show_panel(target, state, text, kb)
+        await show_rich_panel(target, state, rich_html, kb, fallback_text=text)
 
 
 @router.callback_query(F.data == "goal:ideas")
@@ -372,7 +376,12 @@ async def _render_goal_detail(callback: CallbackQuery, state: FSMContext, profil
     text = ui.join(ui.title(_GOAL_ICON.get(kind, "🎯"), h(goal.get("title"))), ui.card(f"<b>{'Holat' if profile.lang == 'uz' else 'Прогресс'}</b>", _goal_lines(st, profile, meals=meals)))
     if notice:
         text += f"\n\n{notice}"
-    await safe_edit(callback, text, goal_detail_keyboard(goal["id"], profile.lang, kind=kind, today_checked=bool(st.get("today_checked"))))
+    await safe_edit_rich(
+        callback,
+        rich_post.ui_html_to_rich(text),
+        goal_detail_keyboard(goal["id"], profile.lang, kind=kind, today_checked=bool(st.get("today_checked"))),
+        fallback_text=text,
+    )
 
 
 @router.callback_query(F.data.startswith("goal:view:"))

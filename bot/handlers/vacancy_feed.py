@@ -295,9 +295,9 @@ def _card_markup(
     if can_publish:
         if is_rich:
             rows = [
-                [_btn("✅ Опубликовать сейчас", f"vf:pub:{cid}", style="success"), _btn("⏭ Пропустить", f"vf:skip:{cid}")],
-                [_btn("🔄 Другая картинка", f"vf:img:{cid}"), _btn("📤 Премиум-пост мне", f"vf:fwd:{cid}")],
-                [source],
+                [_btn("✅ Опубликовать сейчас", f"vf:pub:{cid}", style="success"), _btn("⏰ В очередь", f"vf:sched:{cid}", style="primary")],
+                [_btn("🔄 Другая картинка", f"vf:img:{cid}"), _btn("⏭ Пропустить", f"vf:skip:{cid}")],
+                [_btn("📤 Премиум-пост мне", f"vf:fwd:{cid}"), source],
             ]
         else:
             rows = [
@@ -536,6 +536,34 @@ async def cb_publish(callback: CallbackQuery) -> None:
     await screen_mod.send_note(callback.bot, cand["chat_id"], "✅ Опубликовано в канал" + (f": {link}" if link else "") + warn, ttl=60 if warn else 20)
 
 
+@router.callback_query(F.data.startswith("vf:sched:"))
+async def cb_schedule(callback: CallbackQuery) -> None:
+    """Поставить вакансию в умную очередь публикации на ближайший пиковый слот (09:30 / 12:30 / 16:00 / 19:00)."""
+    cand = feed.get_candidate(callback.data.split(":", 2)[2])
+    if cand is None or cand.get("status") in {"published", "scheduled"}:
+        await answer_now(callback, "Эта вакансия уже обработана или уже в очереди", alert=True)
+        return
+    if not settings.vacancy_channel:
+        await answer_now(callback, "Канал не настроен (VACANCY_CHANNEL)", alert=True)
+        return
+    if not (cand.get("file_id") or _read_image(cand["id"])):
+        await answer_now(callback, "Без картинки нельзя — сначала нажми «Нарисовать картинку»", alert=True)
+        return
+    slot = feed.schedule_candidate(cand)
+    when = feed.format_slot_label(slot)
+    await answer_now(callback, f"⏰ В очереди: {when}")
+    chat_id = int(cand.get("chat_id") or callback.from_user.id)
+    await _delete_card(callback.bot, cand)
+    from .. import screen as screen_mod
+
+    title = h(str((cand.get("data") or {}).get("headline") or "Вакансия"))
+    await screen_mod.send_note(
+        callback.bot, chat_id,
+        f"⏰ <b>Запланировано:</b> {title}\nВыйдет в {settings.vacancy_channel} автоматически — <b>{when}</b>.",
+        ttl=60,
+    )
+
+
 @router.callback_query(F.data.startswith("vf:rich:"))
 async def cb_rich_preview(callback: CallbackQuery) -> None:
     """Открыть эту вакансию в формате Telegram Rich Message (статья) С ПОЛНЫМИ кнопками «Опубликовать / Пропустить / Другая картинка»."""
@@ -617,8 +645,16 @@ async def publish_due(bot: Bot) -> int:
 
     now = time.time()
     for cand in sorted(feed.candidates("scheduled"), key=lambda c: float(c.get("publish_at") or 0)):
-        if float(cand.get("publish_at") or 0) > now and feed.hold_left() > 0:
-            continue          # защита ещё идёт; если её уже нет (сняли или была ошибочной) — не ждём назначенного времени
+        pub_at = float(cand.get("publish_at") or 0)
+        if cand.get("pinned_slot"):
+            if pub_at > now:
+                continue      # запланировано на конкретный пиковый слот (09:30/12:30/16:00/19:00) — ждём точного времени
+            if feed.hold_left() > 0:
+                cand["publish_at"] = max(pub_at, now + feed.hold_left() + 60)
+                feed.save()
+                continue
+        elif pub_at > now and feed.hold_left() > 0:
+            continue          # legacy защита ещё идёт; если её уже нет — не ждём назначенного времени
         ok, _, wait = feed.publish_gate(respect_schedule=False)
         if not ok:
             cand["publish_at"] = now + wait + 30

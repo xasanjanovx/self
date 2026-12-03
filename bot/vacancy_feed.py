@@ -152,6 +152,81 @@ def pop_dm_cards(chat_id: int) -> list[int]:
     return found
 
 
+PEAK_SLOTS: tuple[tuple[int, int], ...] = ((9, 30), (12, 30), (16, 0), (19, 0))
+
+
+def next_peak_slot(now_ts: float | None = None) -> float:
+    """Ближайший свободный пиковый слот публикации в @ishdasiz (Ташкент: 09:30, 12:30, 16:00, 19:00),
+    с учётом окна публикации, интервала `gap_min`, защиты платного поста и уже запланированных постов."""
+    now_t = float(now_ts if now_ts is not None else time.time())
+    st = load()
+    earliest = max(now_t + 900.0, float(st.get("hold_until") or 0.0) + 60.0)
+    min_gap_s = max(60, int(cfg("gap_min"))) * 60.0
+    start_h, end_h = window()
+    taken = [
+        float(c.get("publish_at") or 0.0)
+        for c in (st.get("queue") or {}).values()
+        if c.get("status") == "scheduled" and float(c.get("publish_at") or 0.0) > now_t
+    ]
+    now_dt = datetime.fromtimestamp(now_t, TZ)
+    for day_off in range(0, 8):
+        day = now_dt.date() + timedelta(days=day_off)
+        for hh, mm in PEAK_SLOTS:
+            if not (start_h <= hh < end_h or (hh == end_h and mm == 0)):
+                continue
+            slot_dt = datetime(day.year, day.month, day.day, hh, mm, tzinfo=TZ)
+            slot_ts = slot_dt.timestamp()
+            if slot_ts < earliest:
+                continue
+            if any(abs(slot_ts - t_old) < min_gap_s for t_old in taken):
+                continue
+            return slot_ts
+    return earliest + min_gap_s
+
+
+def format_slot_label(ts: float, *, now_ts: float | None = None) -> str:
+    now_dt = datetime.fromtimestamp(float(now_ts if now_ts is not None else time.time()), TZ)
+    slot_dt = datetime.fromtimestamp(float(ts), TZ)
+    if slot_dt.date() == now_dt.date():
+        return f"сегодня в {slot_dt:%H:%M}"
+    if slot_dt.date() == (now_dt.date() + timedelta(days=1)):
+        return f"завтра в {slot_dt:%H:%M}"
+    return f"{slot_dt:%d.%m} в {slot_dt:%H:%M}"
+
+
+def schedule_candidate(cand: dict[str, Any], *, publish_at: float | None = None) -> float:
+    """Поставить вакансию в умную очередь публикации на ближайший свободный пиковый слот."""
+    slot = float(publish_at) if publish_at is not None else next_peak_slot()
+    cand["status"] = "scheduled"
+    cand["publish_at"] = slot
+    cand["pinned_slot"] = True
+    save()
+    return slot
+
+
+def queue_manual_vacancy(vdata: VacancyData, image: bytes | str, *, chat_id: int) -> tuple[dict[str, Any], float]:
+    """Поставить вручную оформленную вакансию в общую очередь отложенной публикации."""
+    raw_key = f"m:{time.time()}:{vdata.headline}:{vdata.phone or vdata.telegram or ''}"
+    cid = "m_" + hashlib.sha1(raw_key.encode("utf-8")).hexdigest()[:10]
+    cand: dict[str, Any] = {
+        "id": cid,
+        "source": "manual",
+        "url": "",
+        "chat_id": int(chat_id),
+        "data": data_to_dict(vdata),
+        "has_image": True,
+        "ts": time.time(),
+        "card_ids": [],
+    }
+    if isinstance(image, bytes):
+        image_path(cid).write_bytes(image)
+    elif isinstance(image, str):
+        cand["file_id"] = image
+    load().setdefault("queue", {})[cid] = cand
+    slot = schedule_candidate(cand)
+    return cand, slot
+
+
 def image_path(cid: str) -> Path:
     return _dir() / f"{cid}.jpg"
 

@@ -42,7 +42,7 @@ from .. import undo
 from ..context import ai, settings
 from ..keyboards import _btn, t
 from ..profile import Profile
-from .common import answer_now, get_profile, safe_delete, safe_edit, show_panel, show_progress
+from .common import answer_now, get_profile, safe_delete, safe_edit, show_panel, show_progress, show_rich_panel
 
 router = Router(name="agent")
 logger = logging.getLogger(__name__)
@@ -737,7 +737,8 @@ async def _open_screen(message: Message, state: FSMContext, profile: Profile, sc
         entries, limits = await services.finance_entries(profile.telegram_id), await services.budgets(profile.telegram_id)
         stats = fin.compute_stats(entries, fin.period_for("month", profile.today))
         await state.clear()
-        await show_panel(message, state, build_stats_text(stats, profile, limits) + (f"\n\n{notice}" if notice else ""), finance_stats_keyboard("month", profile.lang))
+        text = build_stats_text(stats, profile, limits) + (f"\n\n{notice}" if notice else "")
+        await show_rich_panel(message, state, rich_post.ui_html_to_rich(text), finance_stats_keyboard("month", profile.lang), fallback_text=text)
     else:
         from .menu import render_dashboard
 

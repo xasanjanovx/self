@@ -426,6 +426,48 @@ async def send_note(
     return mid
 
 
+async def send_rich_note(
+    bot: Bot,
+    chat_id: int,
+    rich_html: str,
+    reply_markup: Any | None = None,
+    *,
+    fallback_text: str = "",
+    ttl: float | None = NOTE_TTL,
+    sticky: bool = False,
+    min_age: float = 0.0,
+    **kwargs: Any,
+) -> int | None:
+    """Отправить временную заметку/сводку/подсказку в стиле Telegram Rich Article (без фото),
+    с автоудалением по таймеру, при нажатии кнопки (если не sticky) и при «🧹 Очистить чат»."""
+    token = getattr(bot, "token", None)
+    if not isinstance(token, str) or ":" not in token:
+        return await send_note(bot, chat_id, fallback_text or rich_html, reply_markup, ttl=ttl, sticky=sticky, min_age=min_age, **kwargs)
+
+    from . import emoji as pe
+    from . import i18n
+    from . import rich_post
+
+    body = i18n.strip_keep(rich_html)
+    body = pe.premiumize(body) or body
+    try:
+        res = await rich_post.send_rich_message(token, chat_id, body, reply_markup=reply_markup)
+        mid = int(res.get("message_id") or 0)
+    except Exception:
+        logger.warning("send_rich_note failed — falling back to send_note", exc_info=True)
+        return await send_note(bot, chat_id, fallback_text or rich_html, reply_markup, ttl=ttl, sticky=sticky, min_age=min_age, **kwargs)
+    if not mid:
+        return None
+    if not sticky:
+        _ephemerals[chat_id].append(mid)
+        if min_age:
+            _meta[chat_id][mid] = (time.monotonic(), float(min_age))
+    _spawn(_remember(chat_id, mid, ttl, sticky=sticky))
+    if ttl:
+        _spawn(_delete_later(bot, chat_id, mid, ttl))
+    return mid
+
+
 async def _delete_later(bot: Bot | None, chat_id: int, message_id: int, delay: float) -> None:
     try:
         await asyncio.sleep(delay)

@@ -13,6 +13,7 @@ from .. import access
 from .. import emoji as pe
 from .. import finance as fin
 from .. import nutrition as nutri
+from .. import rich_post
 from .. import services
 from .. import ui
 from .. import vacancy as vac
@@ -36,7 +37,9 @@ from .common import (
     remember_panel,
     safe_delete,
     safe_edit,
+    safe_edit_rich,
     show_panel,
+    show_rich_panel,
     show_progress,
     transcribe_audio,
 )
@@ -120,14 +123,15 @@ async def render_panel(target: Message | CallbackQuery, state: FSMContext, profi
     text, labels, quick = await build_panel(profile)
     if notice:
         text += f"\n\n{notice}"
+    rich_html = rich_post.ui_html_to_rich(text)
     await state.set_state(BotStates.waiting_calorie_input)
     await state.update_data(pending_calorie_items=None, pending_nutri_goal=None, quick_meals=quick)
     kb = calorie_panel_keyboard(labels, profile.lang)
     if isinstance(target, CallbackQuery):
         await remember_panel(target, state)
-        await safe_edit(target, text, kb)
+        await safe_edit_rich(target, rich_html, kb, fallback_text=text)
     else:
-        await show_panel(target, state, text, kb)
+        await show_rich_panel(target, state, rich_html, kb, fallback_text=text)
 
 
 # ------------------------------------------------------------------ panel / goals

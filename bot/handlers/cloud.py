@@ -18,11 +18,11 @@ from aiogram.filters import Command
 from aiogram.fsm.context import FSMContext
 from aiogram.types import CallbackQuery, InlineKeyboardMarkup, Message
 
-from .. import access, billing, gcloud, gcp_billing, ui
+from .. import access, billing, emoji as pe, gcloud, gcp_billing, rich_post, ui
 from ..keyboards import _btn, cloud_details_keyboard, cloud_panel_keyboard
 from ..profile import Profile, h
 from ..states import BotStates
-from .common import answer_now, get_profile, safe_delete, safe_edit
+from .common import answer_now, get_profile, safe_delete, safe_edit, safe_edit_rich
 
 router = Router(name="cloud")
 logger = logging.getLogger(__name__)
@@ -257,6 +257,79 @@ def render_cloud_text(full: dict[str, Any], lang: str = "ru", *, notice: str | N
     return text
 
 
+def render_cloud_rich(full: dict[str, Any], lang: str = "ru", *, notice: str | None = None) -> str:
+    """Экран /cloud в стиле Telegram Rich Article (без фото, крупные акценты для $300 и $30)."""
+    uz = lang == "uz"
+    bonus = full["bonus"]
+    dep = full["deposit"]
+    spend = full["spend"]
+
+    if full["guard_triggered"]:
+        badge = "🛡️ AI pauzada ($30 himoyasi)" if uz else "🛡️ AI на паузе (защита $30)"
+    elif dep["started"]:
+        badge = "🔴 $30 depozitdan yechilmoqda!" if uz else "🔴 Идёт списание с $30!"
+    elif bonus["expired"]:
+        badge = "🔴 3 oylik bonus muddati tugagan" if uz else "🔴 Срок 3-месячного бонуса истёк"
+    elif bonus["used_pct"] >= 85 or bonus["days_left"] <= 7:
+        badge = "🟡 Bonus tugash arafasida" if uz else "🟡 Бонус на исходе"
+    else:
+        badge = "🟢 Bonus kreditlarda ishlamoqda" if uz else "🟢 Работает на бонусных кредитах"
+
+    exp_str = _fmt_iso_date(bonus["expires_at"])
+    dleft = int(bonus["days_left"])
+    if bonus["expired"]:
+        exp_line = f"Muddat: <b>{exp_str}</b> (tugaganiga {abs(dleft)} kun)" if uz else f"Срок: <b>{exp_str}</b> (истёк {abs(dleft)} дн. назад)"
+    else:
+        exp_line = f"Muddat: <b>{exp_str}</b> gacha (<b>{dleft} kun</b> qoldi)" if uz else f"Срок: до <b>{exp_str}</b> (осталось <b>{dleft} дн.</b>)"
+
+    if dep["started"]:
+        paid_line = "🚨 <b>HA, yechilish boshlangan!</b>" if uz else "🚨 <b>ДА, списание началось!</b>"
+    else:
+        est = _fmt_iso_date(dep.get("estimated_start_date"))
+        paid_line = f"✅ Hali ishlatilmayapti · prognoz: <b>~{est}</b>" if uz else f"✅ Ещё не тратятся · прогноз старта: <b>~{est}</b>"
+
+    if full["source"] == "bigquery_hybrid":
+        sync_ts = str(full.get("last_export_at") or "")[:16].replace("T", " ")
+        src_line = ("📊 BigQuery (to'liq GCP) + Live" if uz else "📊 BigQuery (весь GCP) + Live") + (f" · {sync_ts} UTC" if sync_ts else "")
+    else:
+        src_line = "⚡ " + h(full["basis"])
+
+    blocks = [
+        f"<h1>☁️ {'Google Cloud Balans' if uz else 'Google Cloud Баланс'}</h1>",
+        f"<p><i>{badge}</i></p>",
+        f"<h3>🎁 {'Bonus kreditlar' if uz else 'Бонусные кредиты'}</h3>",
+        f"<h2><mark><b>{_fmt_usd(bonus['left_usd'])}</b> / {_fmt_usd(bonus['total_usd'], 0)}</mark></h2>",
+        "<blockquote>" + "<br>".join([
+            f"{_bar(bonus['used_pct'])} <b>{bonus['used_pct']:.1f}%</b> · {'Sarflandi' if uz else 'Потрачено'}: <b>{_fmt_usd(bonus['used_usd'])}</b>",
+            exp_line,
+        ]) + "</blockquote>",
+        f"<h3>💵 {'To`ldirilgan depozit' if uz else 'Пополнение / депозит'}</h3>",
+        f"<h2><b>{_fmt_usd(dep['left_usd'])}</b> / {_fmt_usd(dep['total_usd'], 0)}</h2>",
+        "<blockquote>" + "<br>".join([
+            f"{_bar(dep['used_pct'])} <b>{dep['used_pct']:.1f}%</b> · {'Sarflandi' if uz else 'Потрачено'}: <b>{_fmt_usd(dep['used_usd'])}</b>",
+            paid_line,
+        ]) + "</blockquote>",
+        f"<h3>📈 {'Sarf va himoya' if uz else 'Расход и защита'}</h3>",
+        "<blockquote>" + "<br>".join([
+            (f"Bugun: <b>{_fmt_usd(spend['today_usd'])}</b> · 7 kun: <b>{_fmt_usd(spend['week_usd'])}</b> · 30 kun: <b>{_fmt_usd(spend['month_usd'])}</b>"
+             if uz else
+             f"Сегодня: <b>{_fmt_usd(spend['today_usd'])}</b> · 7 дн: <b>{_fmt_usd(spend['week_usd'])}</b> · 30 дн: <b>{_fmt_usd(spend['month_usd'])}</b>"),
+            (f"Tezlik: ~<b>{_fmt_usd(spend['daily_burn_usd'])}/kun</b> · Vertex: {_fmt_usd(spend['bot_vertex_total_usd'])}"
+             if uz else
+             f"Темп: ~<b>{_fmt_usd(spend['daily_burn_usd'])}/день</b> · Vertex бота: {_fmt_usd(spend['bot_vertex_total_usd'])}"),
+            (f"🛡️ $30 himoyasi: <b>{'YOQILGAN' if full['guard_enabled'] else 'O`CHIQ'}</b> · 🔔 Alertlar: <b>{'YOQILGAN' if full['alerts_enabled'] else 'O`CHIQ'}</b>"
+             if uz else
+             f"🛡️ Защита $30: <b>{'ВКЛ' if full['guard_enabled'] else 'ВЫКЛ'}</b> · 🔔 Алерты: <b>{'ВКЛ' if full['alerts_enabled'] else 'ВЫКЛ'}</b>"),
+            src_line,
+        ]) + "</blockquote>",
+    ]
+    if notice:
+        blocks.append("<hr/>")
+        blocks.append(f"<blockquote>{str(notice).replace(chr(10), '<br>')}</blockquote>")
+    res = "\n".join(blocks)
+    return pe.premiumize(res) or res
+
+
 def render_cloud_details_text(full: dict[str, Any], lang: str = "ru") -> str:
     uz = lang == "uz"
     blocks: list[str] = [ui.title("📊", "Google Cloud — Tafsilotlar" if uz else "Google Cloud — Детали и BigQuery")]
@@ -314,13 +387,13 @@ async def _load_full_status(*, force_bq: bool = False) -> dict[str, Any]:
     return billing.gcp_full_status(bq_data=bq_data, bq_error=bq_err)
 
 
-async def _show(target: Message | CallbackQuery, text: str, kb: InlineKeyboardMarkup) -> None:
+async def _show(target: Message | CallbackQuery, rich_html: str, kb: InlineKeyboardMarkup, *, fallback_text: str = "") -> None:
     if isinstance(target, CallbackQuery):
-        await safe_edit(target, text, kb)
+        await safe_edit_rich(target, rich_html, kb, fallback_text=fallback_text or rich_html)
         return
     from .. import screen as screen_mod
 
-    await screen_mod.show_screen(target.bot, target.chat.id, text, kb)
+    await screen_mod.show_rich_screen(target.bot, target.chat.id, rich_html, kb, fallback_text=fallback_text or rich_html)
 
 
 async def render_cloud_panel(
@@ -331,13 +404,14 @@ async def render_cloud_panel(
     notice: str | None = None,
 ) -> None:
     full = await _load_full_status(force_bq=force_bq)
-    text = render_cloud_text(full, profile.lang, notice=notice)
+    classic = render_cloud_text(full, profile.lang, notice=notice)
+    rich_html = render_cloud_rich(full, profile.lang, notice=notice)
     kb = cloud_panel_keyboard(
         profile.lang,
         guard_enabled=bool(full["guard_enabled"]),
         alerts_enabled=bool(full["alerts_enabled"]),
     )
-    await _show(target, text, kb)
+    await _show(target, rich_html, kb, fallback_text=classic)
 
 
 @router.message(Command("cloud"))
@@ -380,7 +454,8 @@ async def cb_cloud_details(callback: CallbackQuery, state: FSMContext) -> None:
     await state.clear()
     profile = await get_profile(callback.from_user)
     full = await _load_full_status(force_bq=False)
-    await safe_edit(callback, render_cloud_details_text(full, profile.lang), cloud_details_keyboard(profile.lang))
+    classic = render_cloud_details_text(full, profile.lang)
+    await safe_edit_rich(callback, rich_post.ui_html_to_rich(classic), cloud_details_keyboard(profile.lang), fallback_text=classic)
 
 
 @router.callback_query(F.data == "cloud:guard")

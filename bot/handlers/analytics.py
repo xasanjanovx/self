@@ -12,12 +12,13 @@ from aiogram.types import BufferedInputFile, CallbackQuery, Message
 from .. import categories as cats
 from .. import charts as charts_mod
 from .. import finance as fin
+from .. import rich_post
 from .. import screen as screen_mod
 from .. import services
 from ..keyboards import dashboard_keyboard
 from ..profile import Profile
 from ..reports import build_summary
-from .common import answer_now, get_profile, safe_delete, safe_edit
+from .common import answer_now, get_profile, safe_delete, safe_edit, safe_edit_rich
 
 router = Router(name="analytics")
 logger = logging.getLogger(__name__)
@@ -44,10 +45,11 @@ async def render_dashboard(target: Message | CallbackQuery, profile: Profile, pe
     bot = target.bot
     chat_id = target.message.chat.id if isinstance(target, CallbackQuery) else target.chat.id
     await screen_mod.drop_chart(bot, chat_id)
+    rich_html = rich_post.ui_html_to_rich(summary.text)
     if isinstance(target, CallbackQuery):
-        await safe_edit(target, summary.text, kb)
+        await safe_edit_rich(target, rich_html, kb, fallback_text=summary.text)
     else:
-        await screen_mod.show_screen(bot, chat_id, summary.text, kb)
+        await screen_mod.show_rich_screen(bot, chat_id, rich_html, kb, fallback_text=summary.text)
 
 
 @router.message(Command("dashboard"))
