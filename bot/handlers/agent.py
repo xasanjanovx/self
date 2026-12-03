@@ -536,7 +536,7 @@ def _reply_kb(lang: str, *, undo_available: bool, options: list[str] | None = No
     for i, opt in enumerate(options or []):
         rows.append([_btn(opt, f"agent:opt:{i}", style="primary")])
     if undo_available:
-        rows.append([_btn("↩️ " + t(lang, "cancel"), "agent:undo", icon=pe.id_for("🔄"))])
+        rows.append([_btn(t(lang, "cancel"), "agent:undo", icon=pe.id_for("🔄"))])
     rows.append([_btn(t(lang, "to_menu"), "menu:open", style="primary" if not options else None, icon=pe.ID_HOME)])
     return InlineKeyboardMarkup(inline_keyboard=rows)
 

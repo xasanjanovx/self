@@ -25,7 +25,7 @@ from ..keyboards import pbtn as _btn, vacancy_panel_keyboard, vacancy_result_key
 from ..profile import Profile, h
 from ..states import BotStates
 from .common import answer_now, get_profile, message_text, remember_panel, safe_delete, safe_edit, show_panel, show_progress, transcribe_audio
-from .vacancy_feed import channel_markup, upgrade_premium
+from .vacancy_feed import channel_markup, preview_channel_markup, upgrade_premium
 
 router = Router(name="vacancy")
 logger = logging.getLogger(__name__)
@@ -81,16 +81,29 @@ async def cmd_vacancy(message: Message, state: FSMContext) -> None:
     await open_panel(message, state, profile)
 
 
-def _card_markup(contact_url: str | None, regen: int, *, can_publish: bool = True) -> InlineKeyboardMarkup:
+def _card_markup(
+    contact_url: str | None,
+    regen: int,
+    *,
+    can_publish: bool = True,
+    is_rich: bool = False,
+) -> InlineKeyboardMarkup:
     """Без баннера «Опубликовать» нет: фото обязательно в одном посте с текстом — сначала «Нарисовать баннер»."""
-    channel_kb = channel_markup(contact_url)
+    channel_kb = preview_channel_markup(contact_url)
     if can_publish:
-        rows = [
-            [_btn("✅ Опубликовать сейчас", "vacancy:publish", style="success"), _btn("💰 Платный пост", "vacancy:paid")],
-            [_btn("✨ Rich-превью", "vacancy:rich"), _btn("📤 Премиум-пост мне", "vacancy:fwd")],
-            [_btn("🔄 Другой дизайн", "vacancy:img"), _btn("🎨 Промпт (ChatGPT)", "vacancy:prompt")],
-            [_btn("📝 Новая вакансия", "vacancy:again")],
-        ]
+        if is_rich:
+            rows = [
+                [_btn("✅ Опубликовать сейчас", "vacancy:publish", style="success"), _btn("💰 Платный пост", "vacancy:paid")],
+                [_btn("🔄 Другой дизайн", "vacancy:img"), _btn("📤 Премиум-пост мне", "vacancy:fwd")],
+                [_btn("🎨 Промпт (ChatGPT)", "vacancy:prompt"), _btn("📝 Новая вакансия", "vacancy:again")],
+            ]
+        else:
+            rows = [
+                [_btn("✅ Опубликовать сейчас", "vacancy:publish", style="success"), _btn("💰 Платный пост", "vacancy:paid")],
+                [_btn("✨ Rich-превью", "vacancy:rich"), _btn("📤 Премиум-пост мне", "vacancy:fwd")],
+                [_btn("🔄 Другой дизайн", "vacancy:img"), _btn("🎨 Промпт (ChatGPT)", "vacancy:prompt")],
+                [_btn("📝 Новая вакансия", "vacancy:again")],
+            ]
     else:
         rows = [
             [_btn("🎨 Нарисовать баннер", "vacancy:img", style="primary")],
@@ -131,13 +144,37 @@ async def _send_card(message_or_cb, state: FSMContext, chat_id: int, bot, banner
     post, trimmed = vac.fit_post(vdata, premium=True, footer_url=settings.vacancy_footer_url)
     note = "" if banner else "\n\n⚠️ Баннера нет — нажми «Нарисовать баннер»."
     head = f"📥 {h(vdata.headline)}"
-    ids, file_id, _ = await _send_post(bot, chat_id, post + note, banner.image if banner else None,
-                                       _card_markup(data.get("vacancy_contact_url"), int(data.get("vacancy_regen") or 0),
-                                                    can_publish=banner is not None), head=head)
+    regen = int(data.get("vacancy_regen") or 0)
+    contact_url = data.get("vacancy_contact_url")
+    used_rich = False
+    ids: list[int] = []
+    file_id: str | None = None
+    token = getattr(bot, "token", None)
+    if banner is not None and feed.cfg("rich_channel") and isinstance(token, str) and ":" in token:
+        try:
+            from .. import rich_post
+
+            ids, file_id, _ = await rich_post.send_rich_vacancy(
+                bot,
+                chat_id,
+                vdata,
+                image=banner.image,
+                reply_markup=_card_markup(contact_url, regen, can_publish=True, is_rich=True),
+                premium=True,
+                footer_url=settings.vacancy_footer_url,
+            )
+            used_rich = bool(ids)
+        except Exception as exc:
+            logger.warning("vacancy: Rich card send failed (%s) — fallback to standard", exc)
+    if not used_rich:
+        ids, file_id, _ = await _send_post(
+            bot, chat_id, post + note, banner.image if banner else None,
+            _card_markup(contact_url, regen, can_publish=banner is not None), head=head,
+        )
     await state.update_data(vacancy_card_ids=ids, vacancy_chat_id=chat_id, vacancy_file_id=file_id,
                             vacancy_design=(banner.design if banner else data.get("vacancy_design")))
     notes = [n for n in ((banner.warning if banner else None),
-                         "✂️ Текст сокращён до 1024 знаков." if trimmed else None) if n]
+                         ("✂️ Текст сокращён до 1024 знаков." if trimmed and not used_rich else None)) if n]
     if notes:
         from .. import screen as screen_mod
 
@@ -278,7 +315,7 @@ async def cb_prompt(callback: CallbackQuery, state: FSMContext) -> None:
 
 @router.callback_query(F.data == "vacancy:rich")
 async def cb_rich_preview(callback: CallbackQuery, state: FSMContext) -> None:
-    """Превью текущей вакансии в новом формате Telegram Rich Message прямо в личку."""
+    """Открыть текущую вакансию в формате Telegram Rich Message С ПОЛНЫМИ кнопками публикации."""
     if not _owner_only(callback.from_user.id):
         await answer_now(callback, "Раздел недоступен", alert=True)
         return
@@ -289,22 +326,33 @@ async def cb_rich_preview(callback: CallbackQuery, state: FSMContext) -> None:
     vdata = feed.data_from_dict(data["vacancy_data"])
     image = data.get("vacancy_photo_id") or data.get("vacancy_file_id")
     contact_url = vac.build_contact_url(vdata.telegram)
+    regen = int(data.get("vacancy_regen") or 0)
+    markup = _card_markup(contact_url, regen, can_publish=image is not None, is_rich=True)
+    chat_id = int(data.get("vacancy_chat_id") or callback.from_user.id)
     try:
         from .. import rich_post
 
-        await rich_post.send_rich_vacancy(
+        ids, fid, _ = await rich_post.send_rich_vacancy(
             callback.bot,
-            callback.from_user.id,
+            chat_id,
             vdata,
             image=image,
-            reply_markup=channel_markup(contact_url),
+            reply_markup=markup,
+            premium=True,
             footer_url=settings.vacancy_footer_url,
         )
     except Exception as exc:
         logger.warning("Vacancy Rich preview failed: %s", exc)
         await answer_now(callback, f"Rich-превью не вышло: {str(exc)[:140]}", alert=True)
         return
-    await answer_now(callback, "✨ Rich-превью отправлено ниже")
+    for mid in data.get("vacancy_card_ids") or []:
+        try:
+            await callback.bot.delete_message(chat_id, mid)
+        except Exception:
+            pass
+    if ids:
+        await state.update_data(vacancy_card_ids=ids, vacancy_file_id=fid or data.get("vacancy_file_id"))
+    await answer_now(callback, "✨ Открыто в Rich-формате с кнопкой публикации")
 
 
 @router.callback_query(F.data == "vacancy:fwd")

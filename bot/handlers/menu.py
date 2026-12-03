@@ -49,6 +49,16 @@ async def _gather_dashboard(profile: Profile) -> dict:
     }
 
 
+def _display_name(profile: Profile) -> str:
+    """Владельца (или однобуквенное имя вроде «x») приветствуем как «шеф», остальных — по имени."""
+    uz = profile.lang == "uz"
+    en = profile.lang == "en"
+    raw = (profile.first_name or "").strip()
+    if access.is_owner(profile.telegram_id) or len(raw) <= 1:
+        return "shef" if uz else ("chief" if en else "шеф")
+    return h(raw)
+
+
 def _render_dashboard_classic(profile: Profile, d: dict, *, notice: str | None = None) -> str:
     """Классический HTML-дашборд (резерв и совместимость с тестами)."""
     nutrition_profile = d["nutrition_profile"]
@@ -62,7 +72,7 @@ def _render_dashboard_classic(profile: Profile, d: dict, *, notice: str | None =
     lang, cur = profile.lang, profile.currency
     uz = lang == "uz"
     today = profile.today
-    name = h(profile.first_name or ("Do'st" if uz else "Друг"))
+    name = _display_name(profile)
     b = snap.balances
     month = snap.month
 
@@ -156,7 +166,7 @@ def _render_dashboard_rich(profile: Profile, d: dict, *, notice: str | None = No
     uz = lang == "uz"
     en = lang == "en"
     today = profile.today
-    name = h(profile.first_name or ("Do'st" if uz else ("Friend" if en else "Друг")))
+    name = _display_name(profile)
     b = snap.balances
     month = snap.month
 
@@ -171,7 +181,7 @@ def _render_dashboard_rich(profile: Profile, d: dict, *, notice: str | None = No
     blocks.append(f"<h3>{pe.WALLET} {fin_title}</h3>")
     blocks.append(f"<h2><mark><b>{fin.fmt_money(snap.wallet)} {h(cur)}</b></mark></h2>")
 
-    fin_lines = [f"💳 <b>{fin.fmt_money(b['card'])}</b>  ·  💵 <b>{fin.fmt_money(b['cash'])}</b>"]
+    fin_lines = [f"{pe.CARD} <b>{fin.fmt_money(b['card'])}</b>  ·  {pe.CASH} <b>{fin.fmt_money(b['cash'])}</b>"]
     today_parts = []
     if snap.today_expense:
         today_parts.append(f"{pe.EXPENSE} <b>{fin.fmt_money(snap.today_expense)}</b>")

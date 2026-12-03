@@ -44,6 +44,7 @@ def format_vacancy_rich_html(
     has_banner: bool = True,
     premium: bool = True,
     footer_url: str = "https://t.me/ishdasiz",
+    header_note: str | None = None,
 ) -> str:
     """Rich HTML (Bot API 10.2) для поста вакансии:
       • встроенное фото сверху (tg://photo?id=banner)
@@ -59,6 +60,8 @@ def format_vacancy_rich_html(
     comp_icon = pe.e("💼", pe.ID_VACANCY) if premium else "💼"
 
     blocks: list[str] = []
+    if header_note:
+        blocks.append(f"<p><i>{_h(header_note)}</i></p>")
     if has_banner:
         blocks.append('<img src="tg://photo?id=banner"/>')
 
@@ -121,7 +124,8 @@ def format_vacancy_rich_html(
         f'<footer>{_em("duties")} {_h(disclaimer)}<br><br>'
         f'{_em("footer")} <a href="{safe_url}"><b>ISHDASIZ</b></a> — <b>Tez va oson ish toping!</b></footer>'
     )
-    return "\n".join(blocks)
+    out = "\n".join(blocks)
+    return (pe.premiumize(out) or out) if premium else out
 
 
 def _dump_markup(markup: InlineKeyboardMarkup | dict[str, Any] | None) -> dict[str, Any] | None:
@@ -237,9 +241,12 @@ async def send_rich_vacancy(
     reply_markup: InlineKeyboardMarkup | None = None,
     premium: bool = True,
     footer_url: str = "https://t.me/ishdasiz",
+    header_note: str | None = None,
 ) -> tuple[list[int], str | None, int]:
     """Опубликовать вакансию как Rich-статью (Bot API 10.2) → (ids, file_id, post_id)."""
-    html_body = format_vacancy_rich_html(data, has_banner=image is not None, premium=premium, footer_url=footer_url)
+    html_body = format_vacancy_rich_html(
+        data, has_banner=image is not None, premium=premium, footer_url=footer_url, header_note=header_note,
+    )
     msg = await send_rich_message(bot.token, chat_id, html_body, image=image, reply_markup=reply_markup)
     mid = int(msg.get("message_id") or 0)
     fid = _extract_photo_file_id(msg) or (image if isinstance(image, str) else None)

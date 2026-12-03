@@ -258,6 +258,19 @@ def channel_markup(contact_url: str | None) -> InlineKeyboardMarkup | None:
     return vacancy_channel_keyboard("uz", contact_url, ad_url=vac.build_ad_url(settings.vacancy_footer_url))
 
 
+def preview_channel_markup(contact_url: str | None) -> InlineKeyboardMarkup | None:
+    """Те же 2 синие кнопки, но с премиум-иконками для превью-карточки в личке владельца."""
+    from ..keyboards import AD_BUTTON_TEXT, t
+
+    ad_url = vac.build_ad_url(settings.vacancy_footer_url)
+    row = []
+    if contact_url:
+        row.append(_btn(t("uz", "vacancy_contact"), url=contact_url, style="primary"))
+    if ad_url:
+        row.append(_btn(AD_BUTTON_TEXT, url=ad_url, style="primary"))
+    return InlineKeyboardMarkup(inline_keyboard=[row]) if row else None
+
+
 def _views_label(views: Any) -> str:
     """« · 👁 12.4к» — сколько просмотров у исходного поста (в подписи места нет, поэтому в кнопке «Источник»)."""
     try:
@@ -269,22 +282,35 @@ def _views_label(views: Any) -> str:
     return f" · 👁 {count}" if count < 1000 else f" · 👁 {count / 1000:.1f}к".replace(".0к", "к")
 
 
-def _card_markup(cand: dict[str, Any], contact_url: str | None, *, can_publish: bool = True) -> InlineKeyboardMarkup:
+def _card_markup(
+    cand: dict[str, Any],
+    contact_url: str | None,
+    *,
+    can_publish: bool = True,
+    is_rich: bool = False,
+) -> InlineKeyboardMarkup:
     """Без картинки «Опубликовать» нет: фото обязательно в одном посте с текстом, поэтому вместо неё — «Нарисовать картинку»."""
     cid = cand["id"]
     source = _btn("🔗 Источник" + _views_label(cand.get("views")), url=cand["url"])
     if can_publish:
-        rows = [
-            [_btn("✅ Опубликовать сейчас", f"vf:pub:{cid}", style="success"), _btn("⏭ Пропустить", f"vf:skip:{cid}")],
-            [_btn("✨ Rich-превью", f"vf:rich:{cid}"), _btn("📤 Премиум-пост мне", f"vf:fwd:{cid}")],
-            [_btn("🔄 Другая картинка", f"vf:img:{cid}"), source],
-        ]
+        if is_rich:
+            rows = [
+                [_btn("✅ Опубликовать сейчас", f"vf:pub:{cid}", style="success"), _btn("⏭ Пропустить", f"vf:skip:{cid}")],
+                [_btn("🔄 Другая картинка", f"vf:img:{cid}"), _btn("📤 Премиум-пост мне", f"vf:fwd:{cid}")],
+                [source],
+            ]
+        else:
+            rows = [
+                [_btn("✅ Опубликовать сейчас", f"vf:pub:{cid}", style="success"), _btn("⏭ Пропустить", f"vf:skip:{cid}")],
+                [_btn("✨ Rich-превью", f"vf:rich:{cid}"), _btn("📤 Премиум-пост мне", f"vf:fwd:{cid}")],
+                [_btn("🔄 Другая картинка", f"vf:img:{cid}"), source],
+            ]
     else:
         rows = [
             [_btn("🎨 Нарисовать картинку", f"vf:img:{cid}", style="primary"), _btn("⏭ Пропустить", f"vf:skip:{cid}")],
             [source],
         ]
-    channel_kb = channel_markup(contact_url)
+    channel_kb = preview_channel_markup(contact_url)
     return InlineKeyboardMarkup(inline_keyboard=(channel_kb.inline_keyboard if channel_kb else []) + rows)
 
 
@@ -354,12 +380,35 @@ async def send_card(bot: Bot, chat_id: int, cand: dict[str, Any], *, regenerate:
     post, contact_url, trimmed = _post_html(cand)
     shown = post if image else post + "\n\n⚠️ Картинки нет — нажми «Нарисовать картинку»."
     head = f"📥 {h(str(cand['data'].get('headline') or 'Вакансия'))} · из @{cand['source']}"
-    ids, file_id, _ = await _send_post(bot, chat_id, shown, image, _card_markup(cand, contact_url, can_publish=bool(image)), head=head)
+    used_rich = False
+    ids: list[int] = []
+    file_id: str | None = None
+    token = getattr(bot, "token", None)
+    if image is not None and feed.cfg("rich_channel") and isinstance(token, str) and ":" in token:
+        try:
+            from .. import rich_post
+
+            vdata = feed.data_from_dict(cand["data"])
+            src_note = f"📥 @{cand['source']}" + _views_label(cand.get("views")) if cand.get("source") else None
+            ids, file_id, _ = await rich_post.send_rich_vacancy(
+                bot,
+                chat_id,
+                vdata,
+                image=image,
+                reply_markup=_card_markup(cand, contact_url, can_publish=True, is_rich=True),
+                premium=True,
+                footer_url=settings.vacancy_footer_url,
+                header_note=src_note,
+            )
+            used_rich = bool(ids)
+        except Exception as exc:
+            logger.warning("vacancy_feed: Rich-карточка не вышла (%s) — отправляю обычной", exc)
+    if not used_rich:
+        ids, file_id, _ = await _send_post(bot, chat_id, shown, image, _card_markup(cand, contact_url, can_publish=bool(image)), head=head)
     cand.update({"status": "carded", "card_ids": ids, "chat_id": chat_id, "file_id": file_id, "has_image": bool(image), "card_ts": time.time()})
     feed.note_card_sent()
     feed.save()
-    notes = [n for n in (warning, "✂️ Текст сокращён до 1024 знаков."
-                         if trimmed else None) if n]
+    notes = [n for n in (warning, ("✂️ Текст сокращён до 1024 знаков." if trimmed and not used_rich else None)) if n]
     if notes:
         from .. import screen as screen_mod
 
@@ -480,7 +529,7 @@ async def cb_publish(callback: CallbackQuery) -> None:
 
 @router.callback_query(F.data.startswith("vf:rich:"))
 async def cb_rich_preview(callback: CallbackQuery) -> None:
-    """Отправить владельцу в личку превью этой вакансии в новом формате Telegram Rich Message (статья)."""
+    """Открыть эту вакансию в формате Telegram Rich Message (статья) С ПОЛНЫМИ кнопками «Опубликовать / Пропустить / Другая картинка»."""
     cand = feed.get_candidate(callback.data.split(":", 2)[2])
     if cand is None:
         await answer_now(callback, "Вакансия не найдена", alert=True)
@@ -488,22 +537,33 @@ async def cb_rich_preview(callback: CallbackQuery) -> None:
     image = cand.get("file_id") or _read_image(cand["id"])
     vdata = feed.data_from_dict(cand["data"])
     contact_url = vac.build_contact_url(vdata.telegram)
+    markup = _card_markup(cand, contact_url, can_publish=bool(image), is_rich=True)
+    src_note = f"📥 @{cand['source']}" + _views_label(cand.get("views")) if cand.get("source") else None
     try:
         from .. import rich_post
 
-        await rich_post.send_rich_vacancy(
+        ids, fid, _ = await rich_post.send_rich_vacancy(
             callback.bot,
             callback.from_user.id,
             vdata,
             image=image,
-            reply_markup=channel_markup(contact_url),
+            reply_markup=markup,
+            premium=True,
             footer_url=settings.vacancy_footer_url,
+            header_note=src_note,
         )
     except Exception as exc:
         logger.warning("vacancy_feed: Rich preview failed: %s", exc)
         await answer_now(callback, f"Rich-превью не вышло: {str(exc)[:140]}", alert=True)
         return
-    await answer_now(callback, "✨ Rich-превью отправлено ниже")
+    await _delete_card(callback.bot, cand)
+    if ids:
+        cand["card_ids"] = ids
+        cand["chat_id"] = callback.from_user.id
+        if fid:
+            cand["file_id"] = fid
+        feed.save()
+    await answer_now(callback, "✨ Открыто в Rich-формате с кнопкой публикации")
 
 
 @router.callback_query(F.data.startswith("vf:fwd:"))

@@ -200,11 +200,19 @@ def test_rich_dashboard_has_large_key_metrics_premium_emojis_and_no_photo():
     from bot.profile import Profile
 
     profile = Profile(
-        telegram_id=8249178218,
+        telegram_id=123456789,
         lang="ru",
         tz_name="Asia/Tashkent",
         currency="UZS",
         first_name="Asad",
+        username="guest",
+    )
+    owner_profile = Profile(
+        telegram_id=8249178218,
+        lang="ru",
+        tz_name="Asia/Tashkent",
+        currency="UZS",
+        first_name="x",
         username="owner",
     )
     month = SimpleNamespace(expense=1_250_000, by_category=[("food", 550_000)], expense_change_pct=lambda: -12.0)
@@ -233,6 +241,31 @@ def test_rich_dashboard_has_large_key_metrics_premium_emojis_and_no_photo():
     assert "<blockquote>" in html_out
     assert "<footer>" not in html_out and "очистить чат" not in html_out
     assert "Записано: такси 25 000" in html_out
+
+    owner_html = _render_dashboard_rich(owner_profile, data)
+    assert '<tg-emoji emoji-id="5994750571041525522">👋</tg-emoji> Привет, шеф</h1>' in owner_html
+
+
+def test_all_owner_menu_and_rich_vacancy_card_buttons_are_premium_with_publish():
+    import re
+    from bot.keyboards import main_menu_keyboard
+    from bot.handlers import vacancy_feed as vf_h
+
+    emoji_re = re.compile(r"[\U0001F300-\U0001FAFF\u2600-\u27BF]")
+    kb = main_menu_keyboard("ru", owner=True, undo=True)
+    btns = [b for row in kb.inline_keyboard for b in row]
+    assert len(btns) >= 12
+    for b in btns:
+        assert getattr(b, "icon_custom_emoji_id", None), f"Button missing premium icon: {b.text}"
+        assert not emoji_re.search(b.text), f"Plain emoji left in button text: {b.text}"
+
+    cand = {"id": "c42", "url": "https://t.me/src/1", "views": 1200}
+    card_kb = vf_h._card_markup(cand, "tg://resolve?domain=hr", can_publish=True, is_rich=True)
+    card_btns = [b for row in card_kb.inline_keyboard for b in row]
+    pub = next((b for b in card_btns if b.callback_data == "vf:pub:c42"), None)
+    assert pub is not None and pub.style == "success" and getattr(pub, "icon_custom_emoji_id", None)
+    for b in card_btns:
+        assert getattr(b, "icon_custom_emoji_id", None), f"Card button missing premium icon: {b.text}"
 
 
 def test_show_rich_screen_uses_edit_and_falls_back_cleanly(monkeypatch):

@@ -233,7 +233,7 @@ def main_menu_keyboard(lang: str = "ru", *, undo: bool = False, owner: bool = Fa
     """owner — только владелец видит кнопки «Вакансии» и «Google Cloud»."""
     P = "primary"
     uz = lang == "uz"
-    undo_rows = [[_btn("↩️ " + ("Bekor qilish" if uz else "Отменить запись"), "agent:undo", icon=_pe.id_for("🔄"))]] if undo else []
+    undo_rows = [[_btn("Bekor qilish" if uz else "Отменить запись", "agent:undo", icon=_pe.id_for("🔄"))]] if undo else []
     rows = undo_rows + [
         [
             _btn(t(lang, "menu_finance"), "menu:finance", style=P, icon=_pe.ID_FINANCE),
@@ -254,11 +254,11 @@ def main_menu_keyboard(lang: str = "ru", *, undo: bool = False, owner: bool = Fa
     ])
     if owner:
         rows.append([
-            _btn("📣 " + ("Vakansiyalar" if uz else "Вакансии"), "menu:vacancy", style=P),
-            _btn("☁️ Google Cloud", "cloud:open", style=P),
+            pbtn("📣 " + ("Vakansiyalar" if uz else "Вакансии"), "menu:vacancy", style=P),
+            pbtn("☁️ Google Cloud", "cloud:open", style=P),
         ])
         rows.append([
-            _btn("🧹 " + ("Chatni tozalash" if uz else "Очистить чат"), "menu:clean"),
+            pbtn("🧹 " + ("Chatni tozalash" if uz else "Очистить чат"), "menu:clean"),
         ])
     return InlineKeyboardMarkup(inline_keyboard=rows)
 
@@ -268,21 +268,21 @@ def settings_keyboard(lang: str = "ru", *, owner: bool = False) -> InlineKeyboar
     отдельно, в кнопке «JES» главного меню. «Пользователи» и «Google Cloud» — только владельцу."""
     uz = lang == "uz"
     rows = [
-        [_btn("🔔 " + ("Bildirishnomalar" if uz else "Уведомления"), "settings:notify", style="primary"),
-         _btn("🗒 " + ("Eslatmalar" if uz else "Напоминания"), "settings:reminders", style="primary")],
+        [pbtn("🔔 " + ("Bildirishnomalar" if uz else "Уведомления"), "settings:notify", style="primary"),
+         pbtn("🗒 " + ("Eslatmalar" if uz else "Напоминания"), "settings:reminders", style="primary")],
         [_btn(t(lang, "menu_language"), "menu:language", icon=_pe.ID_LANGUAGE)],
     ]
     if owner:
-        rows[1].append(_btn("👥 " + ("Foydalanuvchilar" if uz else "Пользователи"), "members:open", style="primary"))
-        rows.append([_btn("☁️ Google Cloud", "cloud:open", style="primary")])
+        rows[1].append(pbtn("👥 " + ("Foydalanuvchilar" if uz else "Пользователи"), "members:open", style="primary"))
+        rows.append([pbtn("☁️ Google Cloud", "cloud:open", style="primary")])
     rows.append([_back(lang)])
     return InlineKeyboardMarkup(inline_keyboard=rows)
 
 
 def members_keyboard(lang: str, members: list[tuple[int, str]]) -> InlineKeyboardMarkup:
     uz = lang == "uz"
-    rows = [[_btn("➕ " + ("Taklif qilish" if uz else "Пригласить"), "members:invite", style="success")]]
-    rows += [[_btn(f"🗑 {name}"[:40], f"members:del:{uid}")] for uid, name in members[:20]]
+    rows = [[pbtn("➕ " + ("Taklif qilish" if uz else "Пригласить"), "members:invite", style="success")]]
+    rows += [[_btn(name[:40], f"members:del:{uid}", icon=_pe.ID_DELETE)] for uid, name in members[:20]]
     rows.append([_back(lang, "menu:settings")])
     return InlineKeyboardMarkup(inline_keyboard=rows)
 
@@ -294,8 +294,8 @@ def invite_keyboard(lang: str, link: str) -> InlineKeyboardMarkup:
     share = "https://t.me/share/url?url=" + quote(link, safe="") + "&text=" + quote(
         "Shaxsiy yordamchi JES — kirish uchun bosing" if uz else "Личный помощник JES — нажми, чтобы войти")
     return InlineKeyboardMarkup(inline_keyboard=[
-        [_btn("📤 " + ("Yuborish" if uz else "Отправить"), url=share, style="success")],
-        [_btn("📋 " + ("Havolani nusxalash" if uz else "Скопировать ссылку"), copy_text=link)],
+        [pbtn("📤 " + ("Yuborish" if uz else "Отправить"), url=share, style="success")],
+        [pbtn("📋 " + ("Havolani nusxalash" if uz else "Скопировать ссылку"), copy_text=link)],
         [_back(lang, "members:open")],
     ])
 
@@ -306,21 +306,21 @@ def notify_keyboard(lang: str, *, morning: bool, morning_wake: bool, evening: bo
     uz = lang == "uz"
 
     def toggle(on: bool, label: str, data: str) -> InlineKeyboardButton:
-        return _btn(("✅ " if on else "⛔ ") + label, data, style="success" if on else None)
+        return pbtn(("✅ " if on else "⛔ ") + label, data, style="success" if on else None)
 
     def pick(label: str, data: str, on: bool) -> InlineKeyboardButton:
-        return _btn(label + (" ✓" if on else ""), data, style="primary" if on else None)
+        return pbtn(label + (" ✓" if on else ""), data, style="primary" if on else None)
 
     weekly = report_enabled and report_frequency == "weekly"
     monthly = report_enabled and report_frequency == "monthly"
     return InlineKeyboardMarkup(inline_keyboard=[
-        [toggle(morning, "🌅 " + ("Ertalabki xulosa" if uz else "Утренняя сводка"), "settings:brief:morning")],
+        [toggle(morning, ("Ertalabki xulosa" if uz else "Утренняя сводка"), "settings:brief:morning")],
         [pick("⏰ " + ("Turgandan keyin" if uz else "После подъёма"), "notify:morning:wake", morning_wake),
-         _btn("⌨️ " + ("Vaqt" if uz else "Время"), "notify:time:morning", style=None if morning_wake else "primary")],
-        [toggle(evening, "🌙 " + ("Kechki xulosa" if uz else "Вечерняя сводка"), "settings:brief:evening"),
-         _btn("⌨️ " + ("Vaqt" if uz else "Время"), "notify:time:evening")],
-        [toggle(proactive, "💡 " + ("JES maslahatlari" if uz else "Подсказки JES"), "settings:toggle:proactive")],
-        [toggle(voice, "🎙 " + ("Ovozli javoblar" if uz else "Голосовые ответы"), "settings:toggle:voice_reply")],
+         pbtn("⌨️ " + ("Vaqt" if uz else "Время"), "notify:time:morning", style=None if morning_wake else "primary")],
+        [toggle(evening, ("Kechki xulosa" if uz else "Вечерняя сводка"), "settings:brief:evening"),
+         pbtn("⌨️ " + ("Vaqt" if uz else "Время"), "notify:time:evening")],
+        [toggle(proactive, ("JES maslahatlari" if uz else "Подсказки JES"), "settings:toggle:proactive")],
+        [toggle(voice, ("Ovozli javoblar" if uz else "Голосовые ответы"), "settings:toggle:voice_reply")],
         [pick("📊 " + ("Haftalik" if uz else "Отчёт: неделя"), "report:set:weekly", weekly),
          pick("Oylik" if uz else "месяц", "report:set:monthly", monthly),
          pick("Yo'q" if uz else "выкл", "report:set:off", not report_enabled)],
@@ -329,7 +329,7 @@ def notify_keyboard(lang: str, *, morning: bool, morning_wake: bool, evening: bo
 
 
 def reminders_keyboard(lang: str, reminders: list[tuple[str, str]]) -> InlineKeyboardMarkup:
-    rows = [[_btn(f"🗑 {title}", f"settings:rem_del:{rem_id}", icon=_pe.ID_DELETE)] for rem_id, title in reminders[:12]]
+    rows = [[_btn(title, f"settings:rem_del:{rem_id}", icon=_pe.ID_DELETE)] for rem_id, title in reminders[:12]]
     rows.append([_back(lang, "menu:settings")])
     return InlineKeyboardMarkup(inline_keyboard=rows)
 
@@ -340,17 +340,17 @@ def jarvis_hub_keyboard(lang: str, *, alert_calls: bool = False, morning_voice: 
     uz = lang == "uz"
 
     def toggle(on: bool, label: str, data: str) -> InlineKeyboardButton:
-        return _btn(("✅ " if on else "⛔ ") + label, data, style="success" if on else None)
+        return pbtn(("✅ " if on else "⛔ ") + label, data, style="success" if on else None)
 
     rows = [
-        [_btn("📞 " + ("Qo'ng'iroq qil" if uz else "Позвонить"), "wakeset:calltest", style="success")],
-        [_btn("⏰ " + ("Budilnik" if uz else "Будильник"), "settings:wake", style="primary"),
-         _btn("🎭 " + ("Ovoz va xarakter" if uz else "Голос и характер"), "settings:jarvis", style="primary")],
-        [toggle(alert_calls, "📞 " + ("Muhim bo'lsa qo'ng'iroq" if uz else "Звонок о важном"), "jarvis:toggle:alert_calls")],
-        [toggle(morning_voice, "🎙 " + ("Ertalab ovozli xulosa" if uz else "Утро голосом"), "jarvis:toggle:morning_voice")],
+        [pbtn("📞 " + ("Qo'ng'iroq qil" if uz else "Позвонить"), "wakeset:calltest", style="success")],
+        [pbtn("⏰ " + ("Budilnik" if uz else "Будильник"), "settings:wake", style="primary"),
+         pbtn("🎭 " + ("Ovoz va xarakter" if uz else "Голос и характер"), "settings:jarvis", style="primary")],
+        [toggle(alert_calls, ("Muhim bo'lsa qo'ng'iroq" if uz else "Звонок о важном"), "jarvis:toggle:alert_calls")],
+        [toggle(morning_voice, ("Ertalab ovozli xulosa" if uz else "Утро голосом"), "jarvis:toggle:morning_voice")],
     ]
     if photo_intent:
-        rows.append([_btn("📷 " + ("Rasm kelishuvini bekor qilish" if uz else "Отменить договорённость о фото"), "jarvis:photo:off")])
+        rows.append([pbtn("📷 " + ("Rasm kelishuvini bekor qilish" if uz else "Отменить договорённость о фото"), "jarvis:photo:off")])
     rows.append([_back(lang)])
     return InlineKeyboardMarkup(inline_keyboard=rows)
 
@@ -363,18 +363,18 @@ def wake_settings_keyboard(lang: str, *, enabled: bool, call_enabled: bool, talk
     weekdays = {1, 2, 3, 4, 5}
     only_weekdays = set(days) == weekdays
     rows = [
-        [_btn(("⏰ Uyg'otish: yoqilgan" if uz else "⏰ Подъём: включён") if enabled else ("⏰ Uyg'otish: o'chirilgan" if uz else "⏰ Подъём: выключен"),
+        [pbtn(("⏰ Uyg'otish: yoqilgan" if uz else "⏰ Подъём: включён") if enabled else ("⏰ Uyg'otish: o'chirilgan" if uz else "⏰ Подъём: выключен"),
               "wakeset:toggle:enabled", style="success" if enabled else None)],
-        [_btn(("📞 Qo'ng'iroq: bor" if uz else "📞 Звонок: да") if call_enabled else ("📞 Faqat xabar" if uz else "📞 Только сообщение"),
+        [pbtn(("📞 Qo'ng'iroq: bor" if uz else "📞 Звонок: да") if call_enabled else ("📞 Faqat xabar" if uz else "📞 Только сообщение"),
               "wakeset:toggle:call_enabled", style="success" if call_enabled else None)],
-        [_btn(("💬 Suhbat rejimi" if uz else "💬 Режим разговора") if talk else ("🔈 Faqat gapiradi" if uz else "🔈 Просто говорит"),
+        [pbtn(("💬 Suhbat rejimi" if uz else "💬 Режим разговора") if talk else ("🔈 Faqat gapiradi" if uz else "🔈 Просто говорит"),
               "wakeset:toggle:talk", style="success" if talk else None)],
-        [_btn(("📱 Ilovadagi budilnik: yoqilgan (qo'ng'iroqqa qo'shimcha)" if uz else "📱 Будильник в приложении: вкл (вместе со звонком)") if app
+        [pbtn(("📱 Ilovadagi budilnik: yoqilgan (qo'ng'iroqqa qo'shimcha)" if uz else "📱 Будильник в приложении: вкл (вместе со звонком)") if app
               else ("📱 Ilovadagi budilnik: o'chiq" if uz else "📱 Будильник в приложении: выкл"),
               "wakeset:toggle:app", style="success" if app else None)],
         [
-            _btn(("🕌 Bomdodga" if uz else "🕌 К фаджру") + (" ✓" if mode == "fajr" else ""), "wakeset:mode:fajr", style="primary" if mode == "fajr" else None),
-            _btn(("🕘 Aniq vaqt" if uz else "🕘 Точное время") + (" ✓" if mode == "fixed" else ""), "jarvis:alarm:time", style="primary" if mode == "fixed" else None),
+            pbtn(("🕌 Bomdodga" if uz else "🕌 К фаджру") + (" ✓" if mode == "fajr" else ""), "wakeset:mode:fajr", style="primary" if mode == "fajr" else None),
+            pbtn(("🕘 Aniq vaqt" if uz else "🕘 Точное время") + (" ✓" if mode == "fixed" else ""), "jarvis:alarm:time", style="primary" if mode == "fixed" else None),
         ],
         [
             _btn("−5 " + ("daq" if uz else "мин"), "wakeset:offset:-5"),
@@ -383,11 +383,11 @@ def wake_settings_keyboard(lang: str, *, enabled: bool, call_enabled: bool, talk
             _btn(("takbir +5" if uz else "такбир +5"), "wakeset:takbir:5"),
         ],
         [
-            _btn(("📅 Har kuni" if uz else "📅 Каждый день") + ("" if only_weekdays else " ✓"), "wakeset:days:all", style=None if only_weekdays else "primary"),
-            _btn(("📅 Ish kunlari" if uz else "📅 Будни") + (" ✓" if only_weekdays else ""), "wakeset:days:work", style="primary" if only_weekdays else None),
+            pbtn(("📅 Har kuni" if uz else "📅 Каждый день") + ("" if only_weekdays else " ✓"), "wakeset:days:all", style=None if only_weekdays else "primary"),
+            pbtn(("📅 Ish kunlari" if uz else "📅 Будни") + (" ✓" if only_weekdays else ""), "wakeset:days:work", style="primary" if only_weekdays else None),
         ],
         [_btn(("Joy" if uz else "Место") + (f": {place}" if place else ""), "wakeset:place", icon=_pe.ID_PIN)],
-        [_btn("🧪 " + ("Budilnikni hozir sinash" if uz else "Проверить будильник сейчас"), "wakeset:testwake", style="success")],
+        [pbtn("🧪 " + ("Budilnikni hozir sinash" if uz else "Проверить будильник сейчас"), "wakeset:testwake", style="success")],
     ]
     rows.append([_back(lang, "menu:open")])
     return InlineKeyboardMarkup(inline_keyboard=rows)
@@ -413,7 +413,7 @@ def jarvis_settings_keyboard(lang: str, *, voice: str, call_lang: str, voice_mod
     uz = lang == "uz"
 
     def pick(label: str, data: str, on: bool) -> InlineKeyboardButton:
-        return _btn(label + (" ✓" if on else ""), data, style="primary" if on else None)
+        return pbtn(label + (" ✓" if on else ""), data, style="primary" if on else None)
 
     rows: list[list[InlineKeyboardButton]] = []
     # режим — сразу для телефона и звонков: быстрый (живой голос; после дневного лимита — экономно) или всегда экономный
@@ -427,20 +427,20 @@ def jarvis_settings_keyboard(lang: str, *, voice: str, call_lang: str, voice_mod
             voice_row = []
     if voice_row:
         rows.append(voice_row)
-    rows.append([_btn("🔊 " + ("Ovozni eshitish" if uz else "Послушать голос"), "jarvis:sample")])
+    rows.append([pbtn("🔊 " + ("Ovozni eshitish" if uz else "Послушать голос"), "jarvis:sample")])
     rows.append([pick("🇺🇿 O'zbekcha", "jarvis:lang:uz", call_lang == "uz"), pick("🇷🇺 Русский", "jarvis:lang:ru", call_lang == "ru"),
                  pick("🇬🇧 English", "jarvis:lang:en", call_lang == "en")])
     if owner:  # 29.09: токены по моделям и баланс Google Cloud — только владельцу
         rows.append([
-            _btn("📊 " + ("Tokenlar" if uz else "Токены по моделям"), "jarvis:tokens:today"),
-            _btn("☁️ Google Cloud", "cloud:open", style="primary"),
+            pbtn("📊 " + ("Tokenlar" if uz else "Токены по моделям"), "jarvis:tokens:today"),
+            pbtn("☁️ Google Cloud", "cloud:open", style="primary"),
         ])
     if gai is not None:  # 29.09, только владельцу: через что работает Gemini — его баланс AI Studio или кредит Vertex ($300 / 90 дней)
         if gai == "vertex" and not gcloud.studio_allowed():   # 09.10: AI Studio отключён — переключать не на что, кнопки «AI Studio» нет
             rows.append([pick("☁️ Vertex AI", "jarvis:gai:vertex", True)])
         else:
             rows.append([pick("🟦 AI Studio", "jarvis:gai:studio", gai == "studio"), pick("☁️ Vertex · $300", "jarvis:gai:vertex", gai == "vertex")])
-        rows.append([_btn("🩺 " + ("Vertexni tekshirish" if uz else "Проверить Vertex"), "jarvis:gtest")])
+        rows.append([pbtn("🩺 " + ("Vertexni tekshirish" if uz else "Проверить Vertex"), "jarvis:gtest")])
         if gai == "vertex":
             rows.append([pick(f"${v:g}/" + ("kun" if uz else "день"), f"jarvis:glimit:{v:g}", gai_limit == v) for v in (1.0, 2.0, 3.0, 5.0)])
     rows.append([_back(lang, "menu:jarvis")])
@@ -470,16 +470,16 @@ def cloud_panel_keyboard(lang: str = "ru", *, guard_enabled: bool = False, alert
     return InlineKeyboardMarkup(
         inline_keyboard=[
             [
-                _btn("🔄 " + ("Hozir tekshirish" if uz else "Проверить сейчас"), "cloud:refresh", style="primary"),
-                _btn("📊 " + ("Tafsilotlar" if uz else "Детали"), "cloud:details"),
+                pbtn("🔄 " + ("Hozir tekshirish" if uz else "Проверить сейчас"), "cloud:refresh", style="primary"),
+                pbtn("📊 " + ("Tafsilotlar" if uz else "Детали"), "cloud:details"),
             ],
             [
-                _btn("📅 " + ("Bonus muddati" if uz else "Срок бонуса"), "cloud:set_expiry"),
-                _btn("🎚️ " + ("GCP tekshiruvi" if uz else "Сверка с GCP"), "cloud:calibrate"),
+                pbtn("📅 " + ("Bonus muddati" if uz else "Срок бонуса"), "cloud:set_expiry"),
+                pbtn("🎚️ " + ("GCP tekshiruvi" if uz else "Сверка с GCP"), "cloud:calibrate"),
             ],
             [
-                _btn(guard_label, "cloud:guard", style="success" if guard_enabled else None),
-                _btn(alerts_label, "cloud:alerts"),
+                pbtn(guard_label, "cloud:guard", style="success" if guard_enabled else None),
+                pbtn(alerts_label, "cloud:alerts"),
             ],
             [_back(lang)],
         ]
@@ -490,8 +490,8 @@ def cloud_details_keyboard(lang: str = "ru") -> InlineKeyboardMarkup:
     uz = lang == "uz"
     return InlineKeyboardMarkup(
         inline_keyboard=[
-            [_btn("🔄 " + ("Hozir tekshirish" if uz else "Проверить сейчас"), "cloud:refresh", style="primary")],
-            [_btn("⬅️ " + ("Cloud balansiga" if uz else "К балансу Cloud"), "cloud:open"), _back(lang)],
+            [pbtn("🔄 " + ("Hozir tekshirish" if uz else "Проверить сейчас"), "cloud:refresh", style="primary")],
+            [pbtn("⬅️ " + ("Cloud balansiga" if uz else "К балансу Cloud"), "cloud:open"), _back(lang)],
         ]
     )
 
@@ -500,8 +500,8 @@ def cloud_alert_keyboard(lang: str = "ru") -> InlineKeyboardMarkup:
     uz = lang == "uz"
     return InlineKeyboardMarkup(
         inline_keyboard=[
-            [_btn("☁️ " + ("/cloud ni ochish" if uz else "Открыть /cloud"), "cloud:open", style="primary")],
-            [_btn("🛡️ " + ("$30 himoyasini yoqish" if uz else "Переключить защиту $30"), "cloud:guard", style="danger")],
+            [pbtn("☁️ " + ("/cloud ni ochish" if uz else "Открыть /cloud"), "cloud:open", style="primary")],
+            [pbtn("🛡️ " + ("$30 himoyasini yoqish" if uz else "Переключить защиту $30"), "cloud:guard", style="danger")],
         ]
     )
 
@@ -578,7 +578,7 @@ def calorie_panel_keyboard(quick_labels: list[str], lang: str = "ru") -> InlineK
 def calorie_meals_keyboard(entries: list[dict], period: str, lang: str = "ru") -> InlineKeyboardMarkup:
     def _p(code: str, key: str) -> InlineKeyboardButton:
         label = t(lang, key)
-        return _btn(f"✅ {label}" if code == period else label, f"calorie:meals:{code}")
+        return pbtn(f"✅ {label}" if code == period else label, f"calorie:meals:{code}")
 
     rows: list[list[InlineKeyboardButton]] = [[_p("day", "period_day"), _p("week", "period_week"), _p("month", "period_month")]]
     unit = "kkal" if lang == "uz" else "ккал"
@@ -720,7 +720,7 @@ def amount_category_keyboard(kind: str, recent: list[str], lang: str = "ru") -> 
 def finance_stats_keyboard(period: str, lang: str = "ru") -> InlineKeyboardMarkup:
     def _p(code: str, key: str) -> InlineKeyboardButton:
         label = t(lang, key)
-        return _btn(f"✅ {label}" if code == period else label, f"finance:stats:{code}")
+        return pbtn(f"✅ {label}" if code == period else label, f"finance:stats:{code}")
 
     return InlineKeyboardMarkup(
         inline_keyboard=[
@@ -747,7 +747,7 @@ def finance_settings_keyboard(view: dict[str, float], currency: str, lang: str =
     rows = []
     for field, (ru, uz) in labels.items():
         value = float(view.get(keys[field]) or 0)
-        rows.append([_btn(f"{uz if lang == 'uz' else ru} • {fin.fmt_money(value)} {currency}", f"finance:set:{field}")])
+        rows.append([pbtn(f"{uz if lang == 'uz' else ru} • {fin.fmt_money(value)} {currency}", f"finance:set:{field}")])
     rows.append([_back(lang, "menu:finance")])
     return InlineKeyboardMarkup(inline_keyboard=rows)
 
@@ -764,7 +764,7 @@ def finance_setting_input_keyboard(lang: str = "ru") -> InlineKeyboardMarkup:
 def finance_operations_keyboard(entries: list[dict], period: str, lang: str = "ru") -> InlineKeyboardMarkup:
     def _p(code: str, key: str) -> InlineKeyboardButton:
         label = t(lang, key)
-        return _btn(f"✅ {label}" if code == period else label, f"finance:ops:{code}")
+        return pbtn(f"✅ {label}" if code == period else label, f"finance:ops:{code}")
 
     rows: list[list[InlineKeyboardButton]] = [[_p("day", "period_day"), _p("week", "period_week"), _p("month", "period_month")]]
     for entry in entries[:12]:
@@ -881,7 +881,7 @@ def vacancy_channel_keyboard(lang: str = "ru", contact_url: str | None = None, a
 # ------------------------------------------------------------------ analytics
 def dashboard_keyboard(active: str, lang: str = "ru") -> InlineKeyboardMarkup:
     def _p(code: str, label: str) -> InlineKeyboardButton:
-        return _btn(f"✅ {label}" if code == active else label, f"dash:{code}")
+        return pbtn(f"✅ {label}" if code == active else label, f"dash:{code}")
 
     labels = {"7d": ("7 дней", "7 kun"), "30d": ("30 дней", "30 kun"), "90d": ("90 дней", "90 kun")}
     idx = 1 if lang == "uz" else 0
@@ -889,10 +889,10 @@ def dashboard_keyboard(active: str, lang: str = "ru") -> InlineKeyboardMarkup:
         inline_keyboard=[
             [_p("7d", labels["7d"][idx]), _p("30d", labels["30d"][idx]), _p("90d", labels["90d"][idx])],
             [
-                _btn("🍱 " + ("Kaloriya" if lang == "uz" else "Калории"), f"dash:kcal:{active}"),
-                _btn("🏷 " + ("Toifalar" if lang == "uz" else "Категории"), f"dash:cats:{active}"),
+                pbtn("🍱 " + ("Kaloriya" if lang == "uz" else "Калории"), f"dash:kcal:{active}"),
+                pbtn("🏷 " + ("Toifalar" if lang == "uz" else "Категории"), f"dash:cats:{active}"),
             ],
-            [_btn("🧠 " + ("Chuqur tahlil" if lang == "uz" else "Глубокий анализ"), "dash:deep", style="success")],
+            [pbtn("🧠 " + ("Chuqur tahlil" if lang == "uz" else "Глубокий анализ"), "dash:deep", style="success")],
             [_btn(t(lang, "menu_settings"), "menu:settings", icon=_pe.ID_SETTINGS), _back(lang)],
         ]
     )
@@ -908,14 +908,14 @@ def _short(text: str, limit: int = 28) -> str:
 
 
 def tasks_keyboard(tasks: list[dict], lang: str = "ru", *, done_view: bool = False) -> InlineKeyboardMarkup:
-    """Экран задач: по кнопке на задачу (✅ выполнить / 🗑 удалить в списке выполненных)."""
+    """Экран задач: по кнопке на задачу (премиум ✅ выполнить / 🗑 удалить в списке выполненных)."""
     rows: list[list[InlineKeyboardButton]] = []
     for t_ in tasks[:12]:
         tid = t_.get("id")
         if done_view:
-            rows.append([_btn(f"🗑 {_short(t_.get('text'))}", f"task:del:{tid}", icon=_pe.ID_DELETE)])
+            rows.append([_btn(_short(t_.get("text")), f"task:del:{tid}", icon=_pe.ID_DELETE)])
         else:
-            rows.append([_btn(f"✅ {_short(t_.get('text'))}", f"task:done:{tid}", icon=_pe.ID_SAVE)])
+            rows.append([_btn(_short(t_.get("text")), f"task:done:{tid}", icon=_pe.ID_SAVE)])
     rows.append([
         _btn(t(lang, "tasks_add"), "task:add", style="primary", icon=_pe.ID_ADD),
         _btn(t(lang, "tasks_open_view" if done_view else "tasks_done_view"), "task:view:open" if done_view else "task:view:done", icon=_pe.ID_REFRESH),
@@ -925,7 +925,7 @@ def tasks_keyboard(tasks: list[dict], lang: str = "ru", *, done_view: bool = Fal
 
 
 def notes_keyboard(notes: list[dict], lang: str = "ru") -> InlineKeyboardMarkup:
-    rows = [[_btn(f"🗑 {_short(n.get('text'))}", f"note:del:{n.get('id')}", icon=_pe.ID_DELETE)] for n in notes[:12]]
+    rows = [[_btn(_short(n.get("text")), f"note:del:{n.get('id')}", icon=_pe.ID_DELETE)] for n in notes[:12]]
     rows.append([_back(lang, "menu:tasks")])
     return InlineKeyboardMarkup(inline_keyboard=rows)
 
@@ -934,12 +934,12 @@ _GOAL_ICON = {"save": "🎯", "spend_cap": "💸", "weight": "⚖️", "habit": 
 
 
 def goals_keyboard(goals: list[dict], lang: str = "ru", *, ideas: list[dict] | None = None) -> InlineKeyboardMarkup:
-    rows = [[_btn(f"{_GOAL_ICON.get(str(g.get('kind') or 'save'), '🎯')} {_short(g.get('title'))}", f"goal:view:{g.get('id')}", icon=_pe.ID_GOAL)] for g in goals[:10]]
+    rows = [[_btn(_short(g.get("title")), f"goal:view:{g.get('id')}", icon=_pe.id_for(_GOAL_ICON.get(str(g.get("kind") or "save"), "🎯")) or _pe.ID_GOAL)] for g in goals[:10]]
     # 30.09: идеи целей по его данным — «➕ …» создаёт цель одной кнопкой; есть цели, а идей не показано — «💡 Идеи целей»
     for idea in (ideas or [])[:4]:
-        rows.append([_btn(f"➕ {idea['icon']} {_short(idea['title'], 34)}", f"goal:idea:{idea['key']}"[:64])])
+        rows.append([_btn(_short(idea["title"], 34), f"goal:idea:{idea['key']}"[:64], icon=_pe.ID_ADD)])
     if not ideas and goals:
-        rows.append([_btn("💡 " + ("Maqsad g'oyalari" if lang == "uz" else "Идеи целей"), "goal:ideas")])
+        rows.append([pbtn("💡 " + ("Maqsad g'oyalari" if lang == "uz" else "Идеи целей"), "goal:ideas")])
     rows.append([_btn(t(lang, "goal_add"), "goal:add", style="primary", icon=_pe.ID_ADD), _back(lang)])
     return InlineKeyboardMarkup(inline_keyboard=rows)
 
@@ -948,14 +948,14 @@ def goal_detail_keyboard(goal_id: str | int, lang: str = "ru", *, kind: str = "s
     """Первая кнопка зависит от вида цели: отложить / отметить сегодня / записать вес / прогресс %."""
     uz = lang == "uz"
     if kind == "habit":
-        first = (_btn(("✅ Bugun bajarildi" if uz else "✅ Сегодня сделано") if today_checked else ("Bugun qildim" if uz else "Отметить сегодня"),
+        first = (_btn(("Bugun bajarildi" if uz else "Сегодня сделано") if today_checked else ("Bugun qildim" if uz else "Отметить сегодня"),
                       f"goal:uncheck:{goal_id}" if today_checked else f"goal:check:{goal_id}", style=None if today_checked else "primary", icon=_pe.ID_SAVE))
     elif kind == "weight":
-        first = _btn("⚖️ " + ("Vaznni yozish" if uz else "Записать вес"), f"goal:weight:{goal_id}", style="primary", icon=_pe.ID_ADD)
+        first = _btn("Vaznni yozish" if uz else "Записать вес", f"goal:weight:{goal_id}", style="primary", icon=_pe.ID_ADD)
     elif kind == "custom":
-        first = _btn("📈 " + ("Progress %" if uz else "Прогресс %"), f"goal:progress:{goal_id}", style="primary", icon=_pe.ID_ADD)
+        first = _btn("Progress %" if uz else "Прогресс %", f"goal:progress:{goal_id}", style="primary", icon=_pe.ID_ADD)
     elif kind == "spend_cap":
-        first = _btn("💸 " + ("Limitni o'zgartirish" if uz else "Изменить лимит"), f"goal:limit:{goal_id}", style="primary", icon=_pe.ID_ADD)
+        first = _btn("Limitni o'zgartirish" if uz else "Изменить лимит", f"goal:limit:{goal_id}", style="primary", icon=_pe.ID_ADD)
     else:
         first = _btn(t(lang, "goal_deposit"), f"goal:deposit:{goal_id}", style="primary", icon=_pe.ID_ADD)
     return InlineKeyboardMarkup(
