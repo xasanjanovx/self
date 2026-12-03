@@ -406,22 +406,31 @@ async def send_card(bot: Bot, chat_id: int, cand: dict[str, Any], *, regenerate:
     if not used_rich:
         ids, file_id, _ = await _send_post(bot, chat_id, shown, image, _card_markup(cand, contact_url, can_publish=bool(image)), head=head)
     cand.update({"status": "carded", "card_ids": ids, "chat_id": chat_id, "file_id": file_id, "has_image": bool(image), "card_ts": time.time()})
+    from .. import screen as screen_mod
+
+    for mid in ids:
+        screen_mod.track_card(chat_id, mid)
+    feed.note_dm_cards(chat_id, ids)
     feed.note_card_sent()
     feed.save()
     notes = [n for n in (warning, ("✂️ Текст сокращён до 1024 знаков." if trimmed and not used_rich else None)) if n]
     if notes:
-        from .. import screen as screen_mod
-
         await screen_mod.send_note(bot, chat_id, "\n".join(notes), ttl=3600)
     return True
 
 
 async def _delete_card(bot: Bot, cand: dict[str, Any]) -> None:
-    for mid in cand.get("card_ids") or []:
+    from .. import screen as screen_mod
+
+    old_ids = list(cand.get("card_ids") or [])
+    for mid in old_ids:
         try:
             await bot.delete_message(cand["chat_id"], mid)
         except Exception:
             pass
+    if old_ids and cand.get("chat_id"):
+        screen_mod.untrack_cards(int(cand["chat_id"]), old_ids)
+        feed.forget_dm_cards(int(cand["chat_id"]), old_ids)
     cand["card_ids"] = []
 
 
@@ -558,8 +567,13 @@ async def cb_rich_preview(callback: CallbackQuery) -> None:
         return
     await _delete_card(callback.bot, cand)
     if ids:
+        from .. import screen as screen_mod
+
         cand["card_ids"] = ids
         cand["chat_id"] = callback.from_user.id
+        for mid in ids:
+            screen_mod.track_card(callback.from_user.id, mid)
+        feed.note_dm_cards(callback.from_user.id, ids)
         if fid:
             cand["file_id"] = fid
         feed.save()

@@ -173,11 +173,14 @@ async def _send_card(message_or_cb, state: FSMContext, chat_id: int, bot, banner
         )
     await state.update_data(vacancy_card_ids=ids, vacancy_chat_id=chat_id, vacancy_file_id=file_id,
                             vacancy_design=(banner.design if banner else data.get("vacancy_design")))
+    from .. import screen as screen_mod
+
+    for mid in ids:
+        screen_mod.track_card(chat_id, mid)
+    feed.note_dm_cards(chat_id, ids)
     notes = [n for n in ((banner.warning if banner else None),
                          ("✂️ Текст сокращён до 1024 знаков." if trimmed and not used_rich else None)) if n]
     if notes:
-        from .. import screen as screen_mod
-
         await screen_mod.send_note(bot, chat_id, "\n".join(notes), ttl=3600)
 
 

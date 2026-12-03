@@ -151,6 +151,23 @@ def track_ephemeral(chat_id: int, message_id: int, ttl: float | None = None) -> 
 
 # chat_id -> то, что Джарвис прислал в чат по просьбе («скинь в чат»): исчезает при нажатии любой кнопки
 _sent: dict[int, list[int]] = defaultdict(list)
+# chat_id -> карточки вакансий в личке: НЕ исчезают от обычных нажатий меню, но полностью удаляются по «🧹 Очистить чат» / /clear
+_cards: dict[int, list[int]] = defaultdict(list)
+
+
+def track_card(chat_id: int, message_id: int | None) -> None:
+    if not message_id:
+        return
+    if message_id not in _cards[chat_id]:
+        _cards[chat_id].append(int(message_id))
+
+
+def untrack_cards(chat_id: int, ids: list[int]) -> None:
+    if not ids:
+        return
+    drop = {int(x) for x in ids}
+    if chat_id in _cards:
+        _cards[chat_id] = [m for m in _cards[chat_id] if m not in drop]
 
 
 def track_sent(chat_id: int, message_id: int, ttl: float | None = NOTE_TTL) -> None:
@@ -199,11 +216,24 @@ async def clear_ephemerals(bot: Bot, chat_id: int, *, keep: int | None = None, h
 
 
 async def clear_all(bot: Bot, chat_id: int) -> int:
-    """Полная уборка чата по кнопке «🧹 Очистить» или /clear: удаляет все временные, заметки, графики и записи из БД."""
+    """Полная уборка чата по кнопке «🧹 Очистить» или /clear: удаляет все временные, заметки, графики,
+    авто- и ручные карточки вакансий в личке и записи из БД."""
     await clear_sent(bot, chat_id)
     await clear_ephemerals(bot, chat_id, honor_min_age=False)
     await drop_chart(bot, chat_id)
     removed = 0
+    card_ids = list(_cards.pop(chat_id, []))
+    try:
+        from . import vacancy_feed as vfeed
+
+        for mid in vfeed.pop_dm_cards(chat_id):
+            if mid not in card_ids:
+                card_ids.append(mid)
+    except Exception:
+        logger.debug("clear_all vacancy_feed cleanup failed", exc_info=True)
+    if card_ids:
+        await asyncio.gather(*(_safe_delete(bot, chat_id, mid) for mid in card_ids))
+        removed += len(card_ids)
     if _trash is not None:
         try:
             rows = await _trash.list_ephemerals(chat_id=chat_id)
@@ -211,7 +241,7 @@ async def clear_all(bot: Bot, chat_id: int) -> int:
             if ids:
                 await asyncio.gather(*(_safe_delete(bot, chat_id, mid) for mid in ids))
                 await _forget(chat_id, ids)
-                removed = len(ids)
+                removed += len(ids)
         except Exception:
             logger.debug("clear_all trash sweep failed", exc_info=True)
     return removed

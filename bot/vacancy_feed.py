@@ -80,7 +80,7 @@ def load() -> dict[str, Any]:
         for key, default in (("enabled", True), ("cap", DEFAULT_CAP), ("sources", {}), ("seen", {}),
                              ("published", {}), ("queue", {}), ("daily", {}), ("designs", []), ("flood_until", 0.0), ("last_discovery", 0.0),
                              ("cfg", {}), ("own", []), ("hold_until", 0.0), ("hold_post", 0), ("last_feed_post", 0.0), ("last_card", 0.0), ("guard_cursor", 0),
-                             ("ads_log", [])):
+                             ("ads_log", []), ("dm_cards", {})):
             _state.setdefault(key, default)
         if not _state.get("hold_v2"):
             # 07.10: раньше защиту включал любой чужой пост в канале (и бесплатный) — прежние «платные» отметки недействительны
@@ -102,6 +102,54 @@ def reset_cache() -> None:
     """Для тестов."""
     global _state
     _state = None
+
+
+def note_dm_cards(chat_id: int, ids: list[int]) -> None:
+    """Запомнить message_id карточек вакансий в личке, чтобы «🧹 Очистить чат» удалил их даже после перезапуска."""
+    clean = [int(i) for i in (ids or []) if i]
+    if not clean:
+        return
+    dm = load().setdefault("dm_cards", {})
+    key = str(int(chat_id))
+    cur = [int(x) for x in dm.get(key) or [] if x not in clean]
+    dm[key] = (cur + clean)[-50:]
+    save()
+
+
+def forget_dm_cards(chat_id: int, ids: list[int]) -> None:
+    clean = {int(i) for i in (ids or []) if i}
+    if not clean:
+        return
+    dm = load().setdefault("dm_cards", {})
+    key = str(int(chat_id))
+    if key in dm:
+        dm[key] = [int(x) for x in dm[key] if int(x) not in clean]
+        save()
+
+
+def pop_dm_cards(chat_id: int) -> list[int]:
+    """Вернуть и очистить все сохранённые message_id карточек вакансий в личке (включая открытые carded)."""
+    st = load()
+    dm = st.setdefault("dm_cards", {})
+    key = str(int(chat_id))
+    found: list[int] = [int(x) for x in dm.pop(key, []) if x]
+    changed = bool(found)
+    for cand in (st.get("queue") or {}).values():
+        c_chat = cand.get("chat_id")
+        if c_chat is not None and int(c_chat) != int(chat_id):
+            continue
+        c_ids = [int(x) for x in (cand.get("card_ids") or []) if x]
+        if c_ids:
+            for mid in c_ids:
+                if mid not in found:
+                    found.append(mid)
+            cand["card_ids"] = []
+            if cand.get("status") == "carded":
+                cand["status"] = "skipped"
+            changed = True
+    if changed:
+        save()
+    return found
 
 
 def image_path(cid: str) -> Path:

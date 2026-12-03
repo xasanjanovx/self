@@ -444,3 +444,35 @@ def test_markdown_to_rich_html_and_cashflow_gap_alert():
     alert = proactive.cashflow_gap_alert(1_000_000, deadlines, recurring, today, lang="ru", hour=12)
     assert alert is not None and "1 200 000" in alert.text
     assert proactive.cashflow_gap_alert(3_000_000, deadlines, recurring, today, lang="ru", hour=12) is None
+
+
+def test_clear_all_deletes_vacancy_cards_while_menu_navigation_keeps_them(tmp_path, monkeypatch):
+    from bot import screen as screen_mod
+    from bot import vacancy_feed as feed
+
+    monkeypatch.setenv("DATA_DIR", str(tmp_path))
+    feed.reset_cache()
+    screen_mod._cards.clear()
+    screen_mod._ephemerals.clear()
+
+    st = feed.load()
+    st["queue"]["v1"] = {"id": "v1", "status": "carded", "chat_id": 777, "card_ids": [501]}
+    feed.note_dm_cards(777, [501, 502])
+    screen_mod.track_card(777, 501)
+
+    deleted = []
+
+    class DummyBot:
+        async def delete_message(self, chat_id, message_id):
+            deleted.append((chat_id, message_id))
+
+    # Ordinary menu navigation does NOT delete vacancy cards
+    asyncio.run(screen_mod.clear_ephemerals(DummyBot(), 777))
+    assert deleted == []
+
+    # Explicit "Очистить чат" / /clear deletes ALL vacancy cards and clears carded state
+    removed = asyncio.run(screen_mod.clear_all(DummyBot(), 777))
+    assert removed == 2
+    assert set(deleted) == {(777, 501), (777, 502)}
+    assert feed.load()["queue"]["v1"]["card_ids"] == []
+    assert feed.load()["queue"]["v1"]["status"] == "skipped"

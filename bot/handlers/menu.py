@@ -455,10 +455,20 @@ async def cb_noop(callback: CallbackQuery) -> None:
     await answer_now(callback)
 
 
+async def _drop_state_cards(bot, chat_id: int, state: FSMContext) -> None:
+    try:
+        data = await state.get_data()
+        for mid in data.get("vacancy_card_ids") or []:
+            await screen_mod._safe_delete(bot, chat_id, int(mid))
+    except Exception:
+        pass
+
+
 @router.message(Command("clear"))
 @router.message(Command("clean"))
 async def cmd_clear(message: Message, state: FSMContext) -> None:
     profile = await get_profile(message.from_user)
+    await _drop_state_cards(message.bot, message.chat.id, state)
     await state.clear()
     await safe_delete(message)
     await screen_mod.clear_all(message.bot, message.chat.id)
@@ -469,9 +479,11 @@ async def cmd_clear(message: Message, state: FSMContext) -> None:
 async def cb_menu_clean(callback: CallbackQuery, state: FSMContext) -> None:
     profile = await get_profile(callback.from_user)
     await answer_now(callback, profile.tr("✨ Чат очищен", "✨ Chat tozalandi"))
-    await state.clear()
     if callback.message is None:
+        await state.clear()
         return
+    await _drop_state_cards(callback.bot, callback.message.chat.id, state)
+    await state.clear()
     await screen_mod.clear_all(callback.bot, callback.message.chat.id)
     await send_main_menu(callback.message, profile, force_new=True)
 
