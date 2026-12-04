@@ -132,6 +132,44 @@ async def edit_post(channel: str, message_id: int, html: str) -> dict[str, Any]:
     return {"ok": True}
 
 
+async def edit_rich_post(channel: str, message_id: int, rich_html: str) -> dict[str, Any]:
+    """Обновить Rich-пост в канале от имени Premium-аккаунта владельца, чтобы Telegram сохранил все
+    `<tg-emoji>` (включая премиум-иконки внутри `<tg-button-row>`). Баннер (`PageBlockPhoto` / `banner`)
+    подхватывается прямо из уже отправленного сообщения без повторной загрузки."""
+    c = await client()
+    if c is None:
+        return {"ok": False, "error": "not_connected"}
+    if not getattr(_me, "premium", False):
+        return {"ok": False, "error": "not_premium"}
+    try:
+        from telethon.tl import functions, types  # type: ignore
+
+        entity = await c.get_entity(channel)
+        msg = await c.get_messages(entity, ids=int(message_id))
+        if msg is None:
+            await asyncio.sleep(0.5)
+            msg = await c.get_messages(entity, ids=int(message_id))
+        files: list[Any] = []
+        rm = getattr(msg, "rich_message", None) if msg is not None else None
+        photos = list(getattr(rm, "photos", None) or []) if rm is not None else []
+        if photos:
+            p = photos[0]
+            inp_photo = types.InputPhoto(id=p.id, access_hash=p.access_hash, file_reference=p.file_reference)
+            files.append(types.InputRichFilePhoto(id="banner", photo=inp_photo))
+        await c(functions.messages.EditMessageRequest(
+            peer=entity,
+            id=int(message_id),
+            rich_message=types.InputRichMessageHTML(html=rich_html, files=files or None),
+        ))
+    except Exception as exc:
+        name = type(exc).__name__
+        if name == "MessageNotModifiedError":
+            return {"ok": True}
+        logger.warning("tg_user: Rich-правка поста %s/%s не вышла: %s: %s", channel, message_id, name, exc)
+        return {"ok": False, "error": f"{name}: {str(exc)[:100]}"}
+    return {"ok": True}
+
+
 async def status() -> dict[str, Any]:
     if _creds() is None:
         return {"connected": False, "reason": "no_api_credentials"}
@@ -597,4 +635,4 @@ async def missed_calls(hours: int = 48, chats_limit: int = 12, tz: Any = None) -
 
 __all__ = ["configured", "status", "login_start", "login_finish", "logout", "stop", "dialogs", "find_chat", "send", "recent", "unread", "latest",
            "missed_calls", "search", "public",
-           "edit_post"]
+           "edit_post", "edit_rich_post"]

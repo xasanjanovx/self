@@ -650,3 +650,71 @@ def test_proactive_tick_merges_alerts_and_suppresses_back_to_back_advice(monkeyp
     assert sent_notes[1]["sticky"] is True
     assert "spike:2" not in marked_keys   # deferred, not lost!
     assert advice_calls == []
+
+
+def test_rich_channel_buttons_and_tg_user_rich_premium_upgrade(tmp_path, monkeypatch):
+    from dataclasses import replace as dc_replace
+    from bot import vacancy_feed as feed
+    from bot.ai import VacancyData
+    from bot.handlers import vacancy_feed as vf_handler
+
+    monkeypatch.setenv("DATA_DIR", str(tmp_path))
+    feed.reset_cache()
+    feed.set_cfg("rich_channel", True)
+
+    vdata = VacancyData(
+        headline="Sotuvchi kerak", intro="Jamoaga qo'shiling", company="Millennium",
+        region_tag="#TOSHKENT", address="Chilonzor", salary="5 000 000 so'm", schedule="09:00-18:00",
+        phone="+998901112233", telegram="@hr_demo",
+    )
+    html_out = rich_post.format_vacancy_rich_html(
+        vdata,
+        has_banner=True,
+        premium=True,
+        footer_url="https://t.me/ishdasiz",
+        contact_url="tg://resolve?domain=hr_demo",
+        ad_url="tg://resolve?domain=ishdasiz_admin",
+    )
+    assert '<tg-button-row align="center">' in html_out
+    assert html_out.count('<tg-button type="url" style="primary"') == 2
+    assert "Bog'lanish" in html_out and "E'lon joylash" in html_out
+    assert 'emoji-id="5985817223749439505"' in html_out
+    assert 'emoji-id="5771695636411847302"' in html_out
+
+    # Rich card markup must NOT duplicate Bog'lanish / E'lon joylash (they are inside <tg-button-row>)
+    rich_kb = vf_handler._card_markup({"id": "c1", "url": "https://t.me/src/1"}, "tg://resolve?domain=hr_demo", is_rich=True)
+    btn_texts = [b.text for row in rich_kb.inline_keyboard for b in row]
+    assert not any("Bog'lanish" in t or "E'lon joylash" in t for t in btn_texts)
+
+    # Publishing a Rich candidate calls send_rich_vacancy(reply_markup=None, contact_url=..., ad_url=...)
+    # AND then calls tg_user.edit_rich_post to upgrade all <tg-emoji> + button icons via Premium account!
+    st = feed.load()
+    cand = {"id": "c_rich", "status": "carded", "source": "src", "file_id": "fid123", "data": feed.data_to_dict(vdata)}
+    st["queue"]["c_rich"] = cand
+    feed.save()
+
+    sent_rich: list[dict] = []
+    edited_rich: list[tuple] = []
+
+    async def fake_send_rich_vacancy(bot, chat_id, data, **kwargs):
+        sent_rich.append({"chat_id": chat_id, **kwargs})
+        return [1210], "fid123", 1210
+
+    async def fake_edit_rich_post(channel, msg_id, rich_html):
+        edited_rich.append((channel, msg_id, rich_html))
+        return {"ok": True}
+
+    monkeypatch.setattr(vf_handler, "settings", dc_replace(vf_handler.settings, vacancy_channel="@ishdasiz"))
+    monkeypatch.setattr(rich_post, "send_rich_vacancy", fake_send_rich_vacancy)
+    monkeypatch.setattr(vf_handler.tg_user, "edit_rich_post", fake_edit_rich_post)
+
+    ids, post_id = asyncio.run(vf_handler.publish_candidate(object(), cand))
+    assert ids == [1210] and post_id == 1210
+    assert cand["premium_note"] == ""
+    assert len(sent_rich) == 1
+    assert sent_rich[0]["reply_markup"] is None
+    assert sent_rich[0]["contact_url"] and sent_rich[0]["ad_url"]
+    assert len(edited_rich) == 1
+    assert edited_rich[0][0] == "@ishdasiz" and edited_rich[0][1] == 1210
+    assert '<tg-button-row align="center">' in edited_rich[0][2]
+    assert '<tg-emoji ' in edited_rich[0][2]

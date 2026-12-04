@@ -25,7 +25,7 @@ from ..keyboards import pbtn as _btn, vacancy_panel_keyboard, vacancy_result_key
 from ..profile import Profile, h
 from ..states import BotStates
 from .common import answer_now, get_profile, message_text, remember_panel, safe_delete, safe_edit, show_panel, show_progress, transcribe_audio
-from .vacancy_feed import channel_markup, preview_channel_markup, upgrade_premium
+from .vacancy_feed import channel_markup, preview_channel_markup, upgrade_premium, upgrade_rich_premium
 
 router = Router(name="vacancy")
 logger = logging.getLogger(__name__)
@@ -89,7 +89,7 @@ def _card_markup(
     is_rich: bool = False,
 ) -> InlineKeyboardMarkup:
     """Без баннера «Опубликовать» нет: фото обязательно в одном посте с текстом — сначала «Нарисовать баннер»."""
-    channel_kb = preview_channel_markup(contact_url)
+    channel_kb = None if is_rich else preview_channel_markup(contact_url)
     if can_publish:
         if is_rich:
             rows = [
@@ -163,6 +163,8 @@ async def _send_card(message_or_cb, state: FSMContext, chat_id: int, bot, banner
                 reply_markup=_card_markup(contact_url, regen, can_publish=True, is_rich=True),
                 premium=True,
                 footer_url=settings.vacancy_footer_url,
+                contact_url=contact_url,
+                ad_url=vac.build_ad_url(settings.vacancy_footer_url),
             )
             used_rich = bool(ids)
         except Exception as exc:
@@ -344,6 +346,8 @@ async def cb_rich_preview(callback: CallbackQuery, state: FSMContext) -> None:
             reply_markup=markup,
             premium=True,
             footer_url=settings.vacancy_footer_url,
+            contact_url=contact_url,
+            ad_url=vac.build_ad_url(settings.vacancy_footer_url),
         )
     except Exception as exc:
         logger.warning("Vacancy Rich preview failed: %s", exc)
@@ -467,13 +471,30 @@ async def _publish(callback: CallbackQuery, state: FSMContext, *, paid: bool) ->
         await answer_now(callback, "Без баннера нельзя — нажми «Нарисовать баннер»", alert=True)
         return
     used_rich = False
+    rich_html = ""
     try:
         if channel and feed.cfg("rich_channel"):
             try:
                 from .. import rich_post
 
+                ad_url = vac.build_ad_url(settings.vacancy_footer_url)
+                rich_html = rich_post.format_vacancy_rich_html(
+                    vdata,
+                    has_banner=True,
+                    premium=True,
+                    footer_url=settings.vacancy_footer_url,
+                    contact_url=contact_url,
+                    ad_url=ad_url,
+                )
                 ids, _, post_id = await rich_post.send_rich_vacancy(
-                    callback.bot, target, vdata, image=image, reply_markup=markup, footer_url=settings.vacancy_footer_url
+                    callback.bot,
+                    target,
+                    vdata,
+                    image=image,
+                    reply_markup=None,
+                    footer_url=settings.vacancy_footer_url,
+                    contact_url=contact_url,
+                    ad_url=ad_url,
                 )
                 used_rich = True
             except Exception as exc:
@@ -495,7 +516,11 @@ async def _publish(callback: CallbackQuery, state: FSMContext, *, paid: bool) ->
         return
     feed.mark_own(ids)
     feed.note_feed_post()
-    premium_note = "" if used_rich else await upgrade_premium(callback.bot, ids, post, markup)           # премиум-эмодзи ставит аккаунт владельца
+    premium_note = (
+        await upgrade_rich_premium(ids, rich_html)
+        if used_rich
+        else await upgrade_premium(callback.bot, ids, post, markup)
+    )           # премиум-эмодзи и иконки кнопок ставит аккаунт владельца
     warn = f"\n⚠️ {premium_note}" if premium_note else ""
     link = f"https://t.me/{str(channel).lstrip('@')}/{post_id}" if str(channel).startswith("@") else ""
     from .. import screen as screen_mod

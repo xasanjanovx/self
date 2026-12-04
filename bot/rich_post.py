@@ -38,6 +38,45 @@ def _tel_href(phone: str) -> str:
     return digits if digits.startswith("+") else f"+{digits}" if digits else phone
 
 
+def rich_channel_buttons_html(
+    contact_url: str | None = None,
+    ad_url: str | None = None,
+    *,
+    premium: bool = True,
+    lang: str = "uz",
+) -> str:
+    """Синие кнопки `<tg-button-row>` внутри Rich-поста (Bot API 10.2 / MTProto PageBlockButtonRow).
+
+    В отличие от обычных `reply_markup` кнопок (где Telegram в каналах вырезает `icon_custom_emoji_id`),
+    внутренние `<tg-button>` поддерживают `<tg-emoji>` прямо в тексте кнопки — после правки через Premium-аккаунт
+    владельца (`tg_user.edit_rich_post`) в канале отображаются синие кнопки с настоящими анимированными премиум-иконками.
+    """
+    from .keyboards import AD_BUTTON_TEXT, t
+
+    items: list[tuple[str, str]] = []
+    if contact_url:
+        items.append((t(lang, "vacancy_contact"), contact_url))
+    if ad_url:
+        items.append((AD_BUTTON_TEXT, ad_url))
+    if not items:
+        return ""
+
+    buttons: list[str] = []
+    for raw_label, url in items:
+        safe_url = html.escape(url, quote=True)
+        if premium:
+            clean_text, emoji_id = pe.split_icon(raw_label)
+            if emoji_id and clean_text:
+                lead = raw_label[: len(raw_label) - len(clean_text)].strip() or "✨"
+                label_html = f'<tg-emoji emoji-id="{emoji_id}">{_h(lead)}</tg-emoji> {_h(clean_text)}'
+            else:
+                label_html = pe.premiumize(_h(raw_label)) or _h(raw_label)
+        else:
+            label_html = _h(raw_label)
+        buttons.append(f'<tg-button type="url" style="primary" url="{safe_url}">{label_html}</tg-button>')
+    return '<tg-button-row align="center">' + "".join(buttons) + "</tg-button-row>"
+
+
 def format_vacancy_rich_html(
     data: VacancyData,
     *,
@@ -45,6 +84,8 @@ def format_vacancy_rich_html(
     premium: bool = True,
     footer_url: str = "https://t.me/ishdasiz",
     header_note: str | None = None,
+    contact_url: str | None = None,
+    ad_url: str | None = None,
 ) -> str:
     """Rich HTML (Bot API 10.2) для поста вакансии:
       • встроенное фото сверху (tg://photo?id=banner)
@@ -124,6 +165,9 @@ def format_vacancy_rich_html(
         f'<footer>{_em("duties")} {_h(disclaimer)}<br><br>'
         f'{_em("footer")} <a href="{safe_url}"><b>ISHDASIZ</b></a> — <b>Tez va oson ish toping!</b></footer>'
     )
+    btn_row = rich_channel_buttons_html(contact_url, ad_url, premium=premium)
+    if btn_row:
+        blocks.append(btn_row)
     out = "\n".join(blocks)
     return (pe.premiumize(out) or out) if premium else out
 
@@ -242,10 +286,18 @@ async def send_rich_vacancy(
     premium: bool = True,
     footer_url: str = "https://t.me/ishdasiz",
     header_note: str | None = None,
+    contact_url: str | None = None,
+    ad_url: str | None = None,
 ) -> tuple[list[int], str | None, int]:
     """Опубликовать вакансию как Rich-статью (Bot API 10.2) → (ids, file_id, post_id)."""
     html_body = format_vacancy_rich_html(
-        data, has_banner=image is not None, premium=premium, footer_url=footer_url, header_note=header_note,
+        data,
+        has_banner=image is not None,
+        premium=premium,
+        footer_url=footer_url,
+        header_note=header_note,
+        contact_url=contact_url,
+        ad_url=ad_url,
     )
     msg = await send_rich_message(bot.token, chat_id, html_body, image=image, reply_markup=reply_markup)
     mid = int(msg.get("message_id") or 0)
@@ -496,7 +548,7 @@ def merged_alerts_rich_html(texts: list[str], *, lang: str = "ru") -> str:
 
 
 __all__ = [
-    "format_vacancy_rich_html", "send_rich_message", "edit_rich_message", "send_rich_vacancy",
+    "rich_channel_buttons_html", "format_vacancy_rich_html", "send_rich_message", "edit_rich_message", "send_rich_vacancy",
     "should_render_rich", "markdown_to_rich_html", "ui_html_to_rich",
     "brief_to_rich_html", "alert_to_rich_html", "merged_alerts_rich_html",
 ]

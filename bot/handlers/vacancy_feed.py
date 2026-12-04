@@ -310,7 +310,7 @@ def _card_markup(
             [_btn("🎨 Нарисовать картинку", f"vf:img:{cid}", style="primary"), _btn("⏭ Пропустить", f"vf:skip:{cid}")],
             [source],
         ]
-    channel_kb = preview_channel_markup(contact_url)
+    channel_kb = None if is_rich else preview_channel_markup(contact_url)
     return InlineKeyboardMarkup(inline_keyboard=(channel_kb.inline_keyboard if channel_kb else []) + rows)
 
 
@@ -399,6 +399,8 @@ async def send_card(bot: Bot, chat_id: int, cand: dict[str, Any], *, regenerate:
                 premium=True,
                 footer_url=settings.vacancy_footer_url,
                 header_note=src_note,
+                contact_url=contact_url,
+                ad_url=vac.build_ad_url(settings.vacancy_footer_url),
             )
             used_rich = bool(ids)
         except Exception as exc:
@@ -464,6 +466,23 @@ async def upgrade_premium(bot: Bot, ids: list[int], post_html: str, markup: Inli
     return ""
 
 
+async def upgrade_rich_premium(ids: list[int], rich_html: str) -> str:
+    """В канале Telegram от бота срезает `<tg-emoji>` даже внутри Rich-постов и иконки на кнопках.
+    Сразу после публикации правим Rich-пост через Premium-аккаунт владельца (`tg_user.edit_rich_post`):
+    баннер сохраняется, а все эмодзи и иконки синих кнопок `<tg-button-row>` становятся настоящими премиум."""
+    if len(ids) != 1 or not settings.vacancy_channel:
+        return ""
+    try:
+        res = await tg_user.edit_rich_post(settings.vacancy_channel, ids[0], rich_html)
+    except Exception as exc:
+        logger.warning("vacancy_feed: Rich премиум-правка упала: %s", exc, exc_info=True)
+        return f"Премиум-эмодзи не поставились: {type(exc).__name__}"
+    if not res.get("ok"):
+        error = str(res.get("error") or "")
+        return PREMIUM_WARN.get(error) or f"Премиум-эмодзи не поставились: {error[:80]}"
+    return ""
+
+
 async def publish_candidate(bot: Bot, cand: dict[str, Any]) -> tuple[list[int], int]:
     """Опубликовать вакансию в канал: фото и текст одним сообщением. Без картинки не публикуем никогда.
     Свои сообщения записываем — чужими (ручными) их считать нельзя. → (id сообщений в канале, id поста).
@@ -474,13 +493,30 @@ async def publish_candidate(bot: Bot, cand: dict[str, Any]) -> tuple[list[int], 
         raise RuntimeError("нет картинки — сначала нарисуй её кнопкой «Другая картинка»")
     markup = channel_markup(contact_url)
     used_rich = False
+    rich_html = ""
     if feed.cfg("rich_channel"):
         try:
             from .. import rich_post
 
             vdata = feed.data_from_dict(cand["data"])
+            ad_url = vac.build_ad_url(settings.vacancy_footer_url)
+            rich_html = rich_post.format_vacancy_rich_html(
+                vdata,
+                has_banner=True,
+                premium=True,
+                footer_url=settings.vacancy_footer_url,
+                contact_url=contact_url,
+                ad_url=ad_url,
+            )
             ids, _, post_id = await rich_post.send_rich_vacancy(
-                bot, settings.vacancy_channel, vdata, image=image, reply_markup=markup, footer_url=settings.vacancy_footer_url
+                bot,
+                settings.vacancy_channel,
+                vdata,
+                image=image,
+                reply_markup=None,
+                footer_url=settings.vacancy_footer_url,
+                contact_url=contact_url,
+                ad_url=ad_url,
             )
             used_rich = True
         except Exception as exc:
@@ -491,7 +527,11 @@ async def publish_candidate(bot: Bot, cand: dict[str, Any]) -> tuple[list[int], 
     feed.note_feed_post()
     feed.mark_handled(cand, "published")
     feed.save()
-    cand["premium_note"] = "" if used_rich else await upgrade_premium(bot, ids, post, markup)       # → в заметке о публикации
+    cand["premium_note"] = (
+        await upgrade_rich_premium(ids, rich_html)
+        if used_rich
+        else await upgrade_premium(bot, ids, post, markup)
+    )
     return ids, post_id
 
 
@@ -588,6 +628,8 @@ async def cb_rich_preview(callback: CallbackQuery) -> None:
             premium=True,
             footer_url=settings.vacancy_footer_url,
             header_note=src_note,
+            contact_url=contact_url,
+            ad_url=vac.build_ad_url(settings.vacancy_footer_url),
         )
     except Exception as exc:
         logger.warning("vacancy_feed: Rich preview failed: %s", exc)
