@@ -273,12 +273,26 @@ def safe_eval(expr: str) -> float:
 @tool(
     "calculate",
     "Точный калькулятор для любых расчётов с деньгами и числами («сколько в день до зарплаты», «12% от 3 млн», «(5000000-1200000)/9»). "
-    "Выражение только из чисел и + - * / ( ) ** — суммы переведи в числа сам (1.5 млн → 1500000, 12% → *0.12).",
-    {"expression": P("STRING", "арифметическое выражение")}, ("expression",),
+    "Выражение из чисел и + - * / ( ) ** (1.5 млн → 1500000, 12% → *0.12). "
+    "Для времени укажи ЧЧ:ММ и смещения в минутах, например 08:00+45-10-20. day_offset — сдвиг дня относительно начала.",
+    {"expression": P("STRING", "арифметическое выражение или ЧЧ:ММ со смещениями в минутах")}, ("expression",),
 )
 async def _calc(ctx: ToolContext, a: dict[str, Any]) -> dict[str, Any]:
+    expr = _str(a.get("expression")) or ""
+    if ":" in expr:
+        if len(expr) > 200:
+            return {"error": "Time expression too long"}
+        match = re.fullmatch(r"([01]?[0-9]|2[0-3]):([0-5][0-9])((?:\s*[+-]\s*[0-9]{1,5})+)", expr)
+        if not match:
+            return {"error": "Use HH:MM followed by signed minutes, e.g. 08:00-15+5"}
+        hour, minute, offsets = match.groups()
+        total = int(hour) * 60 + int(minute)
+        for sign, amount in re.findall(r"([+-])\s*([0-9]+)", offsets):
+            total += int(sign + amount)
+        days, clock = divmod(total, 24 * 60)
+        return {"result": f"{clock // 60:02d}:{clock % 60:02d}", "day_offset": days}
     try:
-        value = safe_eval(_str(a.get("expression")) or "")
+        value = safe_eval(expr)
     except (ValueError, SyntaxError, ZeroDivisionError, OverflowError) as exc:
         return {"error": f"bad expression: {str(exc)[:80]}"}
     return {"result": round(value, 6)}

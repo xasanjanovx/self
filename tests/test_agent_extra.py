@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import asyncio
-from datetime import date
 
 from bot import agent_tools as tools
 from bot import agent_tools_extra as extra
@@ -70,6 +69,24 @@ def test_system_prompt_has_memory_and_new_rules():
     assert "remember_about_me" in text and "currency_rates" in text and "web_search" in text
     assert "НИКОГДА не отвечай «не понял»" in text
     assert agent.system_prompt(_profile(), "x") .count("ПАМЯТЬ") == 1  # без памяти — только упоминание в правиле
+
+
+def test_clock_calculation_for_meeting_and_midnight():
+    ctx = tools.ToolContext(profile=_profile(), text="")
+    for expr, result, shift in [
+        ("06:19+38-6-7-32", "06:12", 0),
+        ("0:15 - 10 - 25", "23:40", -1),
+        ("23:48+12", "00:00", 1),
+        ("09:00+2880", "09:00", 2),
+    ]:
+        assert _run(tools.run("calculate", {"expression": expr}, ctx)) == {"result": result, "day_offset": shift}
+
+
+def test_clock_calculation_rejects_ambiguous_input():
+    ctx = tools.ToolContext(profile=_profile(), text="")
+    for expr in ["24:05+10", "06:60-30", "01:00+1 5", "01:00-00:15", "05:10+3.5", "02:00+3*2"]:
+        assert "error" in _run(tools.run("calculate", {"expression": expr}, ctx))
+    assert _run(tools.run("calculate", {"expression": "30*4-15"}, ctx)) == {"result": 105}
 
 
 # ------------------------------------------------------------------ memory
