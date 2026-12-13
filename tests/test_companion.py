@@ -159,3 +159,13 @@ def test_city_source_and_reminder(owner, monkeypatch):
     assert token == f"{owner.today + timedelta(days=1)}:06:04"
     text, rows = asyncio.run(ui.page(owner, "fajr", {"morning":token}))
     assert rows[0][0][1] == "cancel:" + token
+
+
+def test_archive_uses_median_and_shows_old_dates():
+    d = date(2026, 11, 20)
+    rows = [{"entry_date": str(d - timedelta(days=n)), "category": "food", "entry_type": "expense", "amount": amount}
+            for n, amount in enumerate([40000, 42000, 40000, 36000, 230000])]
+    result = c.week_insight(rows, date(2026, 12, 13), "UZS", detail=True)
+    assert "Архив · 22.10.2026–20.11.2026" in result
+    assert "медиана 40 000" in result and "по 36 000" in result and "12 000 UZS" in result
+    assert not c.historical_costs(rows[:2], d, "UZS")

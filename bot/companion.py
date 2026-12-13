@@ -5,6 +5,7 @@ import json
 import os
 import re
 import secrets
+from statistics import median
 import time
 
 import httpx
@@ -88,6 +89,42 @@ def next_step(data: dict, day: date) -> str:
     return "Главное на вечер готово, сэр. Остальное можно оставить на завтра."
 
 
+def historical_costs(entries: list[dict], today: date, currency: str) -> str:
+    """Ориентир для редких записей. Не экстраполируем неполную историю на текущий месяц."""
+    keys = ("transport", "food")
+    rows = [(day, row["category"], value) for row in entries if row.get("category") in keys
+            and row.get("entry_type") == "expense" and not fin.is_transfer(row)
+            and (day := fin._entry_date(row)) and day <= today and (value := float(row.get("amount") or 0)) > 0]
+    if not rows:
+        return ""
+    last = max(day for day, _, _ in rows)
+    start = last - timedelta(days=29)
+    rows = [row for row in rows if row[0] >= start]
+    days = len({day for day, _, _ in rows})
+    if days < 5:
+        return ""
+    lines = [f"Архив · {start:%d.%m.%Y}–{last:%d.%m.%Y}",
+             f"Дорога и кафе отмечены в {days} из 30 дней. Цены могли измениться."]
+    groups = {}
+    for key in keys:
+        values = [v for _, k, v in rows if k == key]
+        if not values:
+            continue
+        lines.append(f"{label(key, 'ru', with_emoji=False)} · {fin.fmt_money(sum(values))} {currency}, "
+                     f"записей {len(values)}, медиана {fin.fmt_money(median(values))}")
+        if len(values) >= 5:
+            groups[key] = values
+    if groups:
+        key = max(groups, key=lambda k: sum(groups[k]))
+        amount = median(groups[key])
+        target = round(amount * .9)
+        if target > 0 and target < amount:
+            option = "сравните цены на дорогу" if key == "transport" else "сравните цены на такой же обед в двух кафе"
+            lines.append(f"Эксперимент на три дня · {option}. Если трижды заплатить по {fin.fmt_money(target)} "
+                         f"вместо {fin.fmt_money(amount)}, разница составит {fin.fmt_money(3*(amount-target))} {currency}.")
+    return "\n".join(lines)
+
+
 def week_insight(entries: list[dict], day: date, currency: str, *, detail: bool = False) -> str:
     period = fin.period_for("week", day)
     stats = fin.compute_stats(entries, period)
@@ -137,6 +174,9 @@ def week_insight(entries: list[dict], day: date, currency: str, *, detail: bool 
         count_text = "одна покупка обойдётся" if step == 1 else "две покупки обойдутся"
         lines.append(f"Идея на неделю · {option}. Если {count_text} на 20% дешевле среднего, "
                      f"останется около {fin.fmt_money(amount/count*step*.2)} {currency}.")
+    if detail and (stats.days_with_expense < 3 or period.end != day):
+        if reference := historical_costs(entries, day, currency):
+            lines.append("\n" + reference)
     return "\n".join(lines)
 
 
