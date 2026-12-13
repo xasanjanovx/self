@@ -442,13 +442,9 @@ async def run_agent(
     tier, dyn_budget = tool_router.choose_tier(
         text, has_doc=document is not None, has_multi_photo=len(all_images) > 1,
     )
-    # На сложные запросы владельца подключаем Pro (пока есть бонус $300 и $30 депозит не затронут), на простые — быстрый Flash
     smart = None
-    if owner_chat and not use_free:
-        if companion.load(profile.telegram_id).get("adaptive_chat") and not gcloud.studio_allowed():
-            smart = ai_module.use_owner_model(tier, history, text_only=not all_images and not document)
-        else:
-            smart = ai_module.use_pro() if tier == "pro" else ai_module.use_smart()
+    if not use_free and (owner_chat or (is_owner and gcloud.jes_v4())):
+        smart = ai_module.use_owner_model(tier)
     try:
         return await _run_agent(
             profile, text, history, snapshot=snapshot, memory=memory, step_fn=step_fn, run_tool=run_tool,

@@ -130,6 +130,9 @@ def evening_buttons(day) -> InlineKeyboardMarkup:
 
 async def page(profile: Profile, key: str, data: dict) -> tuple[str, list[list[Button]]]:
     today = profile.today
+    if key == "checks":
+        from .. import jes_checks
+        return jes_checks.summary(), [[("Обновить", "checks"), HOME]]
     if key == "evening":
         done = data.get("days", {}).get(today.isoformat(), [])
         checks = [(("✓ " if k in done else "○ ") + title, f"mark:{today}:{k}:{int(k not in done)}")
@@ -334,6 +337,7 @@ async def page(profile: Profile, key: str, data: dict) -> tuple[str, list[list[B
                 [[("Убрать вечерние кнопки" if data.get("buttons", True) else "Вернуть вечерние кнопки", "toggle")],
                  [("Не начинать беседу" if data.get("friendly") else "Иногда начинать беседу", "toggle_chat")],
                  [("Личные сведения", "private")],
+                 [("Проверки JES", "checks")],
                  [("Стереть отметки", "clear")], [HOME]])
     if key == "clear":
         return ("Стереть только личные отметки за все дни? Расходы и задачи сохранятся.", [[("Стереть", "erase"), ("Отмена", "settings")]])

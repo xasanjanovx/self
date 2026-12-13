@@ -29,6 +29,7 @@ logger = logging.getLogger(__name__)
 
 # USD за 1M токенов (платный уровень, ai.google.dev/gemini-api/docs/pricing, сентябрь 2026)
 PRICES: dict[str, dict[str, float]] = {
+    "gemini-4-argon": {"text_in": 4.0, "text_out": 20.0, "cache_share": 0.05},
     "gemini-4-hydrogen": {"text_in": 1.50, "text_out": 7.50, "cache_share": 0.05},
     "gemini-4-neon": {"text_in": 3.00, "text_out": 15.00, "cache_share": 0.05},
     "gemini-3.8-live": {"text_in": 0.75, "audio_in": 3.0, "image_in": 1.0, "text_out": 4.5, "audio_out": 12.0},

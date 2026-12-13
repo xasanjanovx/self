@@ -199,7 +199,7 @@ async def _brainstorm(ctx: ToolContext, a: dict[str, Any]) -> dict[str, Any]:
         "Формат: нумерованный список, без markdown-заголовков; **жирный** для названий идей.\n\n"
         f"ЕГО ДАННЫЕ:\n{snap}\n{memory}")
     try:
-        text = await ai.generate([{"text": prompt}], model=ai_mod.smart_model(), temperature=0.9, json_mode=False,
+        text = await ai.generate([{"text": prompt}], model=ai_mod.analysis_model(), temperature=0.9, json_mode=False,
                                  thinking_budget=1024, max_tokens=6000)
     except Exception as exc:
         logger.warning("brainstorm failed", exc_info=True)

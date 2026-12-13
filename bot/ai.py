@@ -151,38 +151,36 @@ def bonus_pro_allowed() -> bool:
         return False
 
 
+ARGON = "gemini-4-argon"
+HYDROGEN = "gemini-4-hydrogen"
+FAST_CHAT = "gemini-3.8-flash"
+_model_pauses: dict[str, float] = {}
+
+
 def pro_model() -> str:
-    """Флагманская Pro-модель при активном бонусе, иначе умная Flash."""
+    if gcloud.jes_v4():
+        return ARGON
     return PRO_MODEL if bonus_pro_allowed() else smart_model()
 
 
-HYDROGEN = "gemini-4-hydrogen"
-FAST_CHAT = "gemini-3.8-flash"
-_hydrogen_pause = 0.0
+def smart_model() -> str:
+    return HYDROGEN if gcloud.jes_v4() else FREE_SMART_MODEL
 
 
-def use_owner_model(tier: str, history: list[dict], *, text_only: bool) -> _cv.Token:
-    """Use Hydrogen for complex text on the guarded promotional account only."""
-    if (tier == "pro" and text_only and not _has_thought_signatures({"contents": history})
-            and _time.monotonic() >= _hydrogen_pause and gcloud.deposit_guard_enabled()
-            and bonus_pro_allowed() and not billing.over_limit()):
-        return _smart_turn.set(HYDROGEN)
+def analysis_model() -> str:
+    return pro_model() if gcloud.jes_v4() else smart_model()
+
+
+def use_owner_model(tier: str) -> _cv.Token:
     return use_pro() if tier == "pro" else use_smart()
 
 
 def use_pro() -> _cv.Token:
-    """Переключить текущий ход агента на Pro-модель (если активен бонус $300)."""
     return _smart_turn.set(pro_model())
 
 
-def smart_model() -> str:
-    """Модель «умных» задач (планы, советы, идеи, разбор дня, чат владельца) — bot/plan.py, agent_tools_plan.py."""
-    return FREE_SMART_MODEL
-
-
 def use_smart() -> _cv.Token:
-    """Дальше в этой задаче ходы агента — умной моделью (набор инструментов и промпт те же)."""
-    return _smart_turn.set(FREE_SMART_MODEL)
+    return _smart_turn.set(smart_model())
 
 
 def reset_smart(token: _cv.Token) -> None:
@@ -442,6 +440,7 @@ def _output_cap(model: str, max_tokens: int, tc: dict[str, Any] | None) -> int:
 
 
 _VERTEX_FALLBACKS: dict[str, tuple[str, ...]] = {
+    ARGON: (HYDROGEN, FAST_CHAT),
     HYDROGEN: (FAST_CHAT, "gemini-3-flash-preview"),
     "gemini-3.1-pro-preview": ("gemini-2.5-pro", "gemini-3-flash-preview", "gemini-2.5-flash"),
     "gemini-2.5-pro": ("gemini-3-flash-preview", "gemini-2.5-flash"),
@@ -452,11 +451,17 @@ _VERTEX_FALLBACKS: dict[str, tuple[str, ...]] = {
 }
 
 
-def _has_thought_signatures(payload: dict[str, Any]) -> bool:
-    for msg in payload.get("contents") or []:
-        for part in (msg.get("parts") or []) if isinstance(msg, dict) else []:
-            if isinstance(part, dict) and (part.get("thoughtSignature") or part.get("thought_signature")):
+def _tool_turn_in_progress(payload: dict[str, Any]) -> bool:
+    """Only a new user turn can change provider model. Preserve signed calls and results."""
+    for item in reversed(payload.get("contents") or []):
+        for part in item.get("parts") or []:
+            if isinstance(part, dict) and any(k in part for k in (
+                "functionCall", "functionResponse", "function_call", "function_response",
+                "thoughtSignature", "thought_signature",
+            )):
                 return True
+        if item.get("role") == "user":
+            break
     return False
 
 
@@ -468,7 +473,7 @@ def _adapt_for_fallback(model: str, payload: dict[str, Any]) -> dict[str, Any]:
         if "2.5" in model and "thinkingLevel" in tc:
             lvl = str(tc.get("thinkingLevel") or "").lower()
             gc["thinkingConfig"] = {"thinkingBudget": 0 if lvl == "minimal" else 512 if lvl == "low" else 1024}
-        elif "gemini-3" not in model and "2.5" not in model:
+        elif "gemini-3" not in model and "gemini-4" not in model and "2.5" not in model:
             gc.pop("thinkingConfig", None)
     return _adapt(model, {**payload, "generationConfig": gc})
 
@@ -480,8 +485,10 @@ class AIService:
         self.vision_model = settings.gemini_vision_model
         self.transcribe_model = settings.gemini_transcribe_model
         self.agent_model = settings.agent_model
+        if gcloud.jes_v4():
+            self.text_model = self.agent_model = self.vision_model = self.transcribe_model = HYDROGEN
         self.tts_model: str | None = None  # выбирается в ensure_models, если доступна
-        self._last_vertex_status: int | None = None
+        self._request_status = _cv.ContextVar("vertex_http_status", default=None)
         self.base_url = "https://generativelanguage.googleapis.com/v1beta/models"
         self._client = httpx.AsyncClient(
             timeout=httpx.Timeout(90.0, connect=15.0),
@@ -599,33 +606,7 @@ class AIService:
         if _vertex_only.get() or not gcloud.studio_allowed():
             if not gcloud.vertex_key():
                 raise RuntimeError("нет VERTEX_API_KEY — этот запрос только через Vertex AI")
-            # AI Studio закрыт — откатиться некуда, поэтому временные сбои (429/5xx/сеть) повторяем, а если модель перегружена —
-            # пробуем запасную модель Vertex (только когда в истории нет thoughtSignature и ошибка не 401/403 по ключу).
-            global _hydrogen_pause
-            # Only the first turn without signed tool calls may switch models.
-            probe = model == HYDROGEN and not _has_thought_signatures(payload)
-            if probe:
-                try:
-                    data = await asyncio.wait_for(self._post_vertex(model, payload, attempts=1), timeout=12)
-                except asyncio.TimeoutError:
-                    data = None
-                    self._last_vertex_status = None
-                if data is None:
-                    _hydrogen_pause = _time.monotonic() + 600
-            else:
-                data = await self._post_vertex(model, payload, attempts=_MAX_ATTEMPTS)
-            auth_denied = self._last_vertex_status in {401, 403}
-            if data is None and not auth_denied and not _has_thought_signatures(payload):
-                for alt in _VERTEX_FALLBACKS.get(model, ()):
-                    if alt == model:
-                        continue
-                    alt_payload = _adapt_for_fallback(alt, payload)
-                    logger.warning("Vertex fallback %s -> %s", model, alt)
-                    data = await self._post_vertex(alt, alt_payload, attempts=2)
-                    if data is not None and _smart_turn.get() == model:
-                        _smart_turn.set(alt)
-                    if data is not None or self._last_vertex_status in {401, 403}:
-                        break
+            data = await self._vertex_route(model, payload)
             if data is None:
                 raise RuntimeError(f"Vertex AI не ответил ({gcloud.status().get('error') or 'нет ответа'}) — этот запрос в AI Studio не отправляем")
             return data
@@ -662,7 +643,43 @@ class AIService:
                 await asyncio.sleep(delay)
         raise RuntimeError("unreachable")
 
-    async def _post_vertex(self, model: str, payload: dict[str, Any], *, attempts: int = 1) -> dict[str, Any] | None:
+    @property
+    def _last_vertex_status(self) -> int | None:
+        return self._request_status.get()
+
+    @_last_vertex_status.setter
+    def _last_vertex_status(self, value: int | None) -> None:
+        self._request_status.set(value)
+
+    async def _vertex_route(self, model: str, payload: dict[str, Any]) -> dict[str, Any] | None:
+        if _tool_turn_in_progress(payload):
+            return await self._post_vertex(model, payload, attempts=_MAX_ATTEMPTS)
+        for candidate in (model, *_VERTEX_FALLBACKS.get(model, ())):
+            if _time.monotonic() < _model_pauses.get(candidate, 0):
+                continue
+            body = payload if model == candidate else _adapt_for_fallback(candidate, payload)
+            if candidate != model:
+                logger.info("Vertex fallback %s -> %s", model, candidate)
+            if candidate in (ARGON, HYDROGEN):
+                try:
+                    async with asyncio.timeout(35 if candidate == ARGON else 15):
+                        data = await self._post_vertex(candidate, body, attempts=1)
+                except TimeoutError:
+                    self._last_vertex_status = None
+                    data = None
+                if data is None and self._last_vertex_status in {None, 429, 503, 504}:
+                    _model_pauses[candidate] = _time.monotonic() + 180
+            else:
+                data = await self._post_vertex(candidate, body, attempts=_MAX_ATTEMPTS if model == candidate else 2)
+            if data is not None:
+                if _smart_turn.get() == model and model != candidate and payload.get("tools"):
+                    _smart_turn.set(candidate)
+                return data
+            if self._last_vertex_status in {401, 403}:
+                break
+        return None
+
+    async def _post_vertex(self, model: str, payload: dict[str, Any], *, attempts: int = 1, kind: str | None = None) -> dict[str, Any] | None:
         """29.09: сначала Vertex AI (кредит Google Cloud, bot/gcloud.py). Не вышло — None, и запрос идёт в AI Studio
         (если он не закрыт — тогда вызывающий бросает ошибку). attempts > 1 — повторы на временных сбоях."""
         if (reason := gcloud.guard_block_reason()):
@@ -678,7 +695,7 @@ class AIService:
                     self._last_vertex_status = 200
                     data = response.json()
                     gcloud.ok()
-                    billing.record(model, data.get("usageMetadata"), kind=_usage_kind(model, payload), provider="vertex")
+                    billing.record(model, data.get("usageMetadata"), kind=kind or _usage_kind(model, payload), provider="vertex")
                     return data
                 status, body = response.status_code, response.text
             self._last_vertex_status = status
@@ -794,7 +811,7 @@ class AIService:
         инструкция. Возвращает (текст, [(название сайта, ссылка)…]) — источники из метаданных поиска, до 4 штук."""
         from . import billing
 
-        model = smart_model()
+        model = analysis_model()
         payload: dict[str, Any] = {
             "systemInstruction": {"parts": [{"text": system}]},
             "contents": [{"role": "user", "parts": [{"text": query}]}],

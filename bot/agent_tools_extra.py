@@ -514,6 +514,15 @@ async def _ai_status(ctx: ToolContext, a: dict[str, Any]) -> dict[str, Any]:
                         "Расходы Google Cloud — из настроенного Billing export с задержкой; точный остаток промокредита проверяется в Billing → Credits. "
                         "set_ai_balance относится только к AI Studio и не меняет официальный баланс Vertex."),
     }
+    if gcloud.jes_v4():
+        out["models"].update({
+            "чат с владельцем (сообщения, задачи из голоса, bot_task)": ai_mod.HYDROGEN,
+            "сложные задачи, анализ и планы": ai_mod.ARGON,
+            "резерв при перегрузке Vertex": ai_mod.FAST_CHAT,
+            "экономный голос (звонки по выбору, будильник)": ai.agent_model,
+            "озвучка фраз": ai.tts_model,
+            "траты из SMS банков": ai.text_model,
+        })
     return out
 
 

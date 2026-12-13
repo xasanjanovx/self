@@ -317,6 +317,8 @@ async def departure(at: datetime, minutes: int, now: datetime) -> tuple[datetime
 def intent(text: str) -> str | None:
     word = " ".join(text.lower().strip(" .!?").split())
     word = re.sub(r"^(?:джес|jes|джесс)[, ]+", "", word)
+    if word in {"/start checks", "/checks", "проверки jes"}:
+        return "checks"
     if word in {"/start jes", "/start pause", "/start fajr", "/start saving", "/start evening", "/start focus", "/start talk"}:
         word = "/" + word.split()[1]
     if word in {"/talk", "давай поговорим", "поговори со мной", "давай поболтаем", "хочу просто поговорить",

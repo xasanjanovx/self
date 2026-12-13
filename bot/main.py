@@ -125,6 +125,8 @@ async def on_startup(bot: Bot) -> None:
             await bot.set_my_commands(
                 [BotCommand(command="menu", description="Главное меню / Asosiy menyu"),
                  BotCommand(command="clear", description="Очистить чат / Chatni tozalash"),
+                 BotCommand(command="talk", description="Поговорить с JES"),
+                 BotCommand(command="checks", description="Проверки JES и расход на них"),
                  BotCommand(command="cloud", description="Google Cloud баланс ($300 + $30)"),
                  BotCommand(command="vacancy", description="Вакансии (админ)"),
                  BotCommand(command="dashboard", description="Аналитика / Tahlil"),
@@ -141,6 +143,8 @@ async def on_startup(bot: Bot) -> None:
     background_tasks.append(asyncio.create_task(vacancy_feed_worker(bot), name="vacancy-feed-worker"))
     background_tasks.append(asyncio.create_task(vacancy_guard_worker(bot), name="vacancy-guard-worker"))
     background_tasks.append(asyncio.create_task(cloud_billing_worker(bot), name="cloud-billing-worker"))
+    from . import jes_checks
+    background_tasks.append(asyncio.create_task(jes_checks.worker(ai), name="jes-checks"))
     try:
         from . import phone_api
 

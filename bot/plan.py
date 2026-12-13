@@ -348,7 +348,7 @@ def _parse_json(text: str) -> dict[str, Any] | None:
 async def _ask_json(prompt: str, *, max_tokens: int = 4500) -> dict[str, Any] | None:
     # размышления модели входят в лимит ответа: при 1600 на пробе 30.09 план обрезался — лимит с запасом, размышления «low»
     try:
-        raw = await ai.generate([{"text": prompt}], model=ai_mod.smart_model(), temperature=0.6, json_mode=True,
+        raw = await ai.generate([{"text": prompt}], model=ai_mod.analysis_model(), temperature=0.6, json_mode=True,
                                 thinking_budget=512, max_tokens=max_tokens)
     except Exception:
         logger.warning("plan: умная модель не ответила", exc_info=True)

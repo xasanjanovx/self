@@ -602,6 +602,9 @@ def gcloud_lines(profile: Profile) -> list[str]:
         + f" ({max(0, s['days_left'])} {profile.tr('дн.', 'kun')})",
         f"💵 {profile.tr('Депозит', 'Depozit')}: <b>${dep['left_usd']:.2f}</b> / ${dep['total_usd']:g} · {dep_state}",
     ]
+    if gcloud.jes_v4():
+        lines.append(profile.tr("Сложные задачи — Argon · остальные — Hydrogen · /checks",
+                                "Murakkab vazifalar — Argon · qolganlari — Hydrogen · /checks"))
     if s["chosen"] == "vertex":
         lines.append(f"📈 {profile.tr('Лимит в день', 'Kunlik limit')}: ${s['limit']:g} · {profile.tr('сегодня', 'bugun')} ${billing.spent_today():.2f}")
     if full["guard_enabled"]:

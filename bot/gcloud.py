@@ -92,6 +92,10 @@ def vertex_key() -> str:
     return (os.getenv("VERTEX_API_KEY") or "").strip()
 
 
+def jes_v4() -> bool:
+    return not studio_allowed() and _load().get("jes_gemini4") is True
+
+
 def studio_allowed() -> bool:
     """Можно ли вообще ходить в Google AI Studio (generativelanguage.googleapis.com). По умолчанию нет — только Vertex (09.10)."""
     return (os.getenv("ALLOW_AI_STUDIO") or "").strip().lower() in {"1", "true", "yes", "on"}

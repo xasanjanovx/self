@@ -112,7 +112,7 @@ async def ensure_steps(profile: Profile, rows: list[dict[str, Any]], *, timeout:
         return 0
     listing = "\n".join(f"[{g.get('id')}] {g.get('title')}" + (f" (срок {str(g['deadline'])[:10]})" if g.get("deadline") else "") for g in todo)
     try:
-        raw = await asyncio.wait_for(ai.generate([{"text": STEPS_PROMPT.format(goals=listing)}], model=ai_mod.smart_model(), temperature=0.4,
+        raw = await asyncio.wait_for(ai.generate([{"text": STEPS_PROMPT.format(goals=listing)}], model=ai_mod.analysis_model(), temperature=0.4,
                                                  json_mode=True, thinking_budget=0, max_tokens=2500), timeout)
         data = extract_json(raw) or {}
     except Exception:

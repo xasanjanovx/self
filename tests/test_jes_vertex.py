@@ -82,7 +82,8 @@ def test_prices_and_levels():
 
 def test_cooldown_after_overload(owner, monkeypatch):
     monkeypatch.setattr(gcp_billing, "cached", report)
-    monkeypatch.setattr(ai, "_hydrogen_pause", 0)
+    monkeypatch.setattr(ai, "_model_pauses", {})
+    gcloud._load()["jes_gemini4"] = True
     calls = []
 
     async def test():
@@ -96,17 +97,20 @@ def test_cooldown_after_overload(owner, monkeypatch):
             return {"candidates": [{"content": {"parts": [{"text": "ok"}]}}]}
 
         monkeypatch.setattr(svc, "_post_vertex", post)
-        token = ai.use_owner_model("pro", [], text_only=True)
+        token = ai.use_owner_model("smart")
         try:
             for _ in range(2):
-                await svc.agent_step([], system="", tools=[])
+                await svc.agent_step([], system="", tools=[{"name": "test"}])
+        finally:
+            ai.reset_smart(token)
+        assert calls == [(ai.HYDROGEN, 1), (ai.FAST_CHAT, 2), (ai.FAST_CHAT, 3)]
+        token = ai.use_owner_model("smart")
+        try:
+            await svc.agent_step([], system="", tools=[])
+            assert calls[-1] == (ai.FAST_CHAT, 2)
         finally:
             ai.reset_smart(token)
             await svc.close()
-        assert calls == [(ai.HYDROGEN, 1), (ai.FAST_CHAT, 2), (ai.FAST_CHAT, 3)]
-        token = ai.use_owner_model("pro", [], text_only=True)
-        assert ai._smart_turn.get() != ai.HYDROGEN
-        ai.reset_smart(token)
 
     asyncio.run(test())
 
@@ -167,3 +171,112 @@ def test_older_context_by_topic():
     lines = ["Обсудили Клевер, дальше поиск", "Другое событие"] + [f"день {i}" for i in range(12)]
     assert relevant_history(lines, "Как дела?") == lines[-12:]
     assert relevant_history(lines, "Проект Клевер — где остановились?") == lines[:1] + lines[-12:]
+
+
+def test_routes_both_tiers_including_previous_signatures(owner, monkeypatch):
+    from bot import tool_router
+    gcloud._load()["jes_gemini4"] = True
+    monkeypatch.setattr(gcp_billing, "cached", report)
+    monkeypatch.setattr(ai, "_model_pauses", {})
+    assert ai.smart_model() == ai.HYDROGEN and ai.analysis_model() == ai.ARGON
+    assert billing.cost(ai.ARGON, {"promptTokenCount": 1000, "candidatesTokenCount": 1000}) == pytest.approx(.024)
+    assert tool_router.choose_tier("Распланируй проект")[0] == "pro"
+    assert tool_router.choose_tier("Запиши обед 30к")[0] == "smart"
+    assert tool_router.choose_tier("Смотри", has_doc=True)[0] == "pro"
+    calls = []
+
+    async def step(contents, **kw):
+        calls.append(ai._smart_turn.get())
+        return ai.AgentStep([{"text": "ok"}], "ok", [])
+
+    async def go():
+        history = [{"role": "model", "parts": [{"text": "предыдущий ответ", "thoughtSignature": "old"}]}]
+        for text in ["Проанализируй расходы", "Привет", "Сравни два решения", "Как дела"]:
+            await agent.run_agent(owner, text, history, snapshot="", step_fn=step)
+            assert ai._smart_turn.get() is None
+        assert calls == [ai.ARGON, ai.HYDROGEN, ai.ARGON, ai.HYDROGEN]
+
+    asyncio.run(go())
+
+
+def test_failover_does_not_switch_model_mid_tool(owner, monkeypatch):
+    gcloud._load()["jes_gemini4"] = True
+    monkeypatch.setattr(ai, "_model_pauses", {})
+    calls = []
+
+    async def go():
+        svc = ai.AIService(agent.settings)
+        assert svc.agent_model == svc.text_model == svc.transcribe_model == svc.vision_model == ai.HYDROGEN
+        history = [{"role": "model", "parts": [{"text": "ok", "thoughtSignature": "previous"}]},
+                   {"role": "user", "parts": [{"text": "next"}]}]
+
+        async def busy(model, payload, attempts):
+            calls.append(model)
+            svc._last_vertex_status = 429
+            return None
+
+        monkeypatch.setattr(svc, "_post_vertex", busy)
+        try:
+            await svc._vertex_route(ai.ARGON, {"contents": history})
+            assert calls == [ai.ARGON, ai.HYDROGEN, ai.FAST_CHAT]
+            history += [{"role": "model", "parts": [{"functionCall": {"name": "calculate"}, "thoughtSignature": "sig"}]},
+                        {"role": "user", "parts": [{"functionResponse": {"name": "calculate"}}]}]
+            await svc._vertex_route(ai.ARGON, {"contents": history})
+            assert calls[3:] == [ai.ARGON]
+            calls.clear()
+            ai._model_pauses.clear()
+
+            async def auth(model, payload, attempts):
+                calls.append(model)
+                svc._last_vertex_status = 403
+                return None
+
+            monkeypatch.setattr(svc, "_post_vertex", auth)
+            await svc._vertex_route(ai.ARGON, {"contents": []})
+            assert calls == [ai.ARGON]
+        finally:
+            await svc.close()
+
+    asyncio.run(go())
+
+
+def test_background_checks_bounded_and_idempotent(owner, monkeypatch):
+    import json
+    from bot import jes_checks as checks
+    gcloud._load().update(jes_gemini4=True, project="123")
+    monkeypatch.setattr(gcp_billing, "cached", lambda: {**report(), "net_cost_usd": 0.0})
+    groups = checks.cases()
+    assert len(groups) == 8 and sum(len(g[3]) for g in groups.values()) == 70
+    answers = {checks.payload(g)["contents"][0]["parts"][0]["text"]: [v for _, v in g[3]] for g in groups.values()}
+    calls = []
+
+    class Fake:
+        async def _post_vertex(self, model, body, *, attempts, kind):
+            assert attempts == 1 and kind == "jes_checks" and "tools" not in body
+            calls.append(model)
+            self._last_vertex_status = 200
+            result = answers[body["contents"][0]["parts"][0]["text"]]
+            return {"usageMetadata": {"promptTokenCount": 100},
+                    "candidates": [{"finishReason": "STOP", "content": {"parts": [{"text": json.dumps(result)}]}}]}
+
+    assert not checks.permitted(checks.read(), checks.BATCH_LIMIT + .01)
+    asyncio.run(checks.run_batch(Fake(), interval=0))
+    asyncio.run(checks.run_batch(Fake(), interval=0))
+    assert len(calls) == 8 and ai.ARGON in calls and ai.HYDROGEN in calls
+    result = checks.read()
+    assert result["state"] == "done" and all(not j["missed"] for j in result["jobs"].values())
+    assert "22/22" in checks.summary()
+    assert not checks.score({"candidates": []}, groups["memory"])
+    assert companion.intent("/start checks") == "checks"
+
+
+def test_background_guard_and_pending_restart(owner, monkeypatch):
+    from bot import jes_checks as checks
+    gcloud._load().update(jes_gemini4=True, project="123")
+    monkeypatch.setattr(gcp_billing, "cached", lambda: None)
+    asyncio.run(checks.run_batch(object(), interval=0))
+    assert checks.read()["state"] == "paused"
+    checks.save({"jobs": {"memory": {"attempts": [{"model": ai.ARGON, "status": "pending"}]}},
+                 "usd": .07, "state": "running", "pauses": {}})
+    asyncio.run(checks.run_batch(object(), interval=0))
+    assert checks.read()["state"] == "paused" and checks.read()["usd"] == .07

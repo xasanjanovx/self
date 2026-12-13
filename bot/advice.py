@@ -141,7 +141,7 @@ async def _phrase(profile: Profile, persona, tip: Tip) -> str:  # noqa: ANN001
               f"Напиши ОДИН короткий тёплый совет (1–2 предложения, до 200 знаков, без списков и лишних слов) по ситуации:\n{tip.facts}\n"
               "Ничего не выдумывай, не давай нравоучений. Верни только текст.")
     try:
-        text = (await ai.generate([{"text": prompt}], model=ai_mod.smart_model(), temperature=0.7, json_mode=False,
+        text = (await ai.generate([{"text": prompt}], model=ai_mod.analysis_model(), temperature=0.7, json_mode=False,
                                   thinking_budget=0, max_tokens=200)).strip()
         return render_reply(text) if text else tip.fallback
     except Exception:
