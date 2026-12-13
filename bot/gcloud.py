@@ -68,8 +68,10 @@ def _load() -> dict[str, Any]:
         if path is not None and path.exists():
             try:
                 _state = json.loads(path.read_text(encoding="utf-8"))
+                if not isinstance(_state, dict):
+                    raise ValueError("invalid provider settings")
             except (OSError, ValueError):
-                _state = {}
+                _state = {"deposit_guard": True, "provider_read_error": True}
     return _state
 
 
@@ -78,7 +80,10 @@ def _save() -> None:
     if path is None:
         return
     try:
-        path.write_text(json.dumps(_load(), ensure_ascii=False, indent=1), encoding="utf-8")
+        tmp = path.with_suffix(".tmp")
+        tmp.write_text(json.dumps(_load(), ensure_ascii=False, indent=1), encoding="utf-8")
+        tmp.chmod(0o600)
+        tmp.replace(path)
     except OSError:
         logger.warning("gcloud: не сохранил", exc_info=True)
 
@@ -141,6 +146,10 @@ def deposit_guard_enabled() -> bool:
 def set_deposit_guard(on: bool) -> bool:
     st = _load()
     st["deposit_guard"] = bool(on)
+    if on:
+        from . import gcp_billing
+        if gcp_billing.configured():
+            st["require_billing_export"] = True
     _save()
     return bool(on)
 
@@ -167,21 +176,49 @@ def save_billing_alert_state(state: dict[str, str]) -> None:
     _save()
 
 
+GUARD_RESERVE_USD = 5.0
+
+
+def guard_cutoff() -> date:
+    start = trial_start()
+    return min(trial_until(), start + timedelta(days=TRIAL_DAYS)) if start else trial_until()
+
+
+def guard_reason(snapshot: dict, report: dict | None) -> str | None:
+    """Расходы экспортируются с задержкой. Проверяем запас, дату и свежесть сверки."""
+    if not snapshot["guard_enabled"]:
+        return None
+    if _load().get("provider_read_error"):
+        return "не удалось прочитать настройки оплаты"
+    if snapshot["deposit"]["started"] or (report or {}).get("deposit", {}).get("started"):
+        return "обнаружены расходы сверх бонуса"
+    if snapshot["bonus"]["left_usd"] <= GUARD_RESERVE_USD:
+        return "оставлен резерв $5 на задержку учёта"
+    cutoff = guard_cutoff()
+    if snapshot["bonus"]["expired"] or _today() >= cutoff:
+        return f"достигнута дата остановки {cutoff}"
+    if snapshot["bq_configured"] or _load().get("require_billing_export"):
+        if not snapshot["bq_configured"]:
+            return "экспорт расходов недоступен"
+        now = datetime.now(timezone.utc)
+        try:
+            checked = datetime.fromisoformat(report["as_of"].replace("Z", "+00:00"))
+            exported = datetime.fromisoformat(report["last_export_at"].replace("Z", "+00:00"))
+            if not (timedelta(0) <= now - checked < timedelta(hours=2)
+                    and timedelta(0) <= now - exported < timedelta(hours=24)
+                    and report.get("currency") == "USD"):
+                return "нет свежей сверки расходов в USD"
+        except (ValueError, KeyError, AttributeError, TypeError):
+            return "ожидается сверка расходов с Google Cloud"
+    return None
+
+
 def guard_block_reason() -> str | None:
-    """Быстрая проверка перед вызовом Vertex AI: нужно ли поставить запрос на паузу ради защиты $30."""
     if not deposit_guard_enabled():
         return None
     from . import billing, gcp_billing
 
-    snap = billing.gcp_full_status(bq_data=gcp_billing.cached())
-    if not snap["guard_triggered"]:
-        return None
-    dep = snap["deposit"]
-    if dep["started"]:
-        return f"началось списание с $30 (потрачено ${dep['used_usd']:.2f})"
-    if snap["bonus"]["expired"]:
-        return f"срок 3-месячного бонуса истёк ({snap['bonus']['expires_at']})"
-    return "бонусные кредиты ($300) исчерпаны"
+    return billing.gcp_full_status(bq_data=gcp_billing.cached())["guard_reason"]
 
 
 def chosen() -> str:
@@ -249,6 +286,8 @@ def url(model: str, method: str) -> str:
 
 
 def headers() -> dict[str, str]:
+    if reason := guard_block_reason():
+        raise CloudBudgetGuardError(reason)
     return {"x-goog-api-key": vertex_key()}
 
 
@@ -323,6 +362,8 @@ async def probe(client, model: str = "gemini-3.5-flash-lite") -> tuple[bool, str
     global _paused_until
     if not vertex_key():
         return False, "нет VERTEX_API_KEY на сервере"
+    if reason := guard_block_reason():
+        return False, reason
     body = {"contents": [{"role": "user", "parts": [{"text": "Ответь одним словом: да"}]}], "generationConfig": {"maxOutputTokens": 5}}
     try:
         response = await client.post(url(model, "generateContent"), json=body, headers=headers())
@@ -342,7 +383,7 @@ async def probe(client, model: str = "gemini-3.5-flash-lite") -> tuple[bool, str
 
 async def ensure_project(client) -> str:  # noqa: ANN001 — httpx.AsyncClient
     """Номер проекта нужен живому голосу — Vertex сам называет его в ответе «модели нет». Уже знаем — ничего не спрашиваем."""
-    if not project() and vertex_key():
+    if not project() and vertex_key() and not guard_block_reason():
         body = {"contents": [{"role": "user", "parts": [{"text": "x"}]}], "generationConfig": {"maxOutputTokens": 1}}
         try:
             miss = await client.post(url("jes-no-such-model", "generateContent"), json=body, headers=headers())

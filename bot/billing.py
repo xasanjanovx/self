@@ -29,6 +29,8 @@ logger = logging.getLogger(__name__)
 
 # USD за 1M токенов (платный уровень, ai.google.dev/gemini-api/docs/pricing, сентябрь 2026)
 PRICES: dict[str, dict[str, float]] = {
+    "gemini-4-hydrogen": {"text_in": 1.50, "text_out": 7.50, "cache_share": 0.05},
+    "gemini-4-neon": {"text_in": 3.00, "text_out": 15.00, "cache_share": 0.05},
     "gemini-3.8-live": {"text_in": 0.75, "audio_in": 3.0, "image_in": 1.0, "text_out": 4.5, "audio_out": 12.0},
     "gemini-3.1-flash-live": {"text_in": 0.75, "audio_in": 3.0, "image_in": 1.0, "text_out": 4.5, "audio_out": 12.0},
     "gemini-2.5-flash-native-audio": {"text_in": 0.5, "audio_in": 3.0, "image_in": 3.0, "text_out": 2.0, "audio_out": 12.0},
@@ -44,7 +46,7 @@ PRICES: dict[str, dict[str, float]] = {
     "gemini-2.5-pro-preview-tts": {"text_in": 1.0, "audio_out": 20.0},
     "gemini-2.5-flash-lite": {"text_in": 0.1, "audio_in": 0.3, "image_in": 0.1, "text_out": 0.4},
     # картинки (07.10): выход — токены картинки (~1100–1300 на кадр), вход — текст промпта. Цена выхода — оценка: ≈$0.07 за кадр
-    "gemini-nano-banana-2.1": {"text_in": 0.5, "image_in": 0.5, "text_out": 60.0},
+    "gemini-nano-banana-2.1": {"text_in": 1.5, "image_in": 1.5, "text_out": 7.5, "image_out": 30.0},
     "gemini-3.1-flash-image": {"text_in": 0.5, "image_in": 0.5, "text_out": 60.0},
     "gemini-2.5-flash-image": {"text_in": 0.3, "image_in": 0.3, "text_out": 30.0},
     "gemini-3-pro-image": {"text_in": 2.0, "image_in": 2.0, "text_out": 120.0},   # Nano Banana Pro: ≈$0.134 за кадр 1K/2K (мысли учтены грубо)
@@ -189,12 +191,14 @@ def breakdown(model: str, usage: dict[str, Any]) -> tuple[dict[str, float], dict
         tokens[f"{kind}_in"] = ins[kind] - from_cache
         usd[f"{kind}_in"] = (ins[kind] - from_cache) * price
         tokens["cached"] += from_cache
-        usd["cached"] += from_cache * price * CACHED_SHARE
+        usd["cached"] += from_cache * price * p.get("cache_share", CACHED_SHARE)
     outs = _split(usage.get("candidatesTokensDetails") or usage.get("responseTokensDetails"), output)
     # у TTS нет текстового выхода: весь ответ — звук, даже если модель не расписала виды
     text_out = p.get("text_out", p.get("audio_out", 5.0))
     tokens["text_out"], tokens["thoughts"], tokens["audio_out"] = outs["text"] + outs["image"], thoughts, outs["audio"]
-    usd["text_out"] = tokens["text_out"] * text_out
+    usd["text_out"] = outs["text"] * text_out + outs["image"] * p.get("image_out", text_out)
+    if output and "image_out" in p and not outs["image"] and not usage.get("candidatesTokensDetails"):
+        usd["text_out"] = output * p["image_out"]
     usd["thoughts"] = thoughts * text_out
     usd["audio_out"] = outs["audio"] * p.get("audio_out", text_out)
     return {k: v / 1_000_000 for k, v in usd.items()}, tokens
@@ -870,9 +874,7 @@ def gcp_full_status(
         estimated_paid_start, limiting_factor = candidates[0]
 
     guard_enabled = gcloud.deposit_guard_enabled()
-    guard_triggered = bool(guard_enabled and (deposit_started or expired or bonus_left <= _PAID_EPS))
-
-    return {
+    snapshot = {
         "source": source,
         "basis": basis,
         "bq_configured": is_bq_configured,
@@ -912,14 +914,17 @@ def gcp_full_status(
         "other_cloud_usd": round(other, 2),
         "services": services,
         "guard_enabled": guard_enabled,
-        "guard_triggered": guard_triggered,
         "alerts_enabled": gcloud.billing_alerts_enabled(),
     }
+    reason = gcloud.guard_reason(snapshot, valid_bq)
+    snapshot.update(guard_triggered=bool(reason), guard_reason=reason)
+    return snapshot
 
 
 def gcp_credit() -> dict[str, Any]:
     """Компактная сводка Google Cloud (совместима с прежними вызовами + включает оба баланса: $300 бонус и $30 депозит)."""
-    full = gcp_full_status()
+    from . import gcp_billing
+    full = gcp_full_status(bq_data=gcp_billing.cached())
     return {
         "credit_total_usd": full["bonus"]["total_usd"],
         "credit_used_usd": full["bonus"]["used_usd"],

@@ -93,6 +93,8 @@ async def _try(client: Any, url: str, headers: dict[str, str], payload: dict[str
     status: int | None = None
     text = ""
     for attempt in (1, 2):
+        if reason := gcloud.guard_block_reason():
+            raise ImageError(f"Защита депозита. {reason}")
         try:
             response = await client.post(url, json=payload, headers=headers)
         except (httpx.TimeoutException, httpx.NetworkError) as exc:
@@ -122,6 +124,8 @@ async def generate(
     """Картинка по промпту (и опциональному референсу) через Vertex → (байты, имя модели). Бросает ImageError, если не вышло."""
     if not gcloud.vertex_key():
         raise ImageError("нет VERTEX_API_KEY — картинки только через Vertex AI")
+    if reason := gcloud.guard_block_reason():
+        raise ImageError(f"Защита депозита. {reason}")
     client = client or _http()
     errors: list[str] = []
     for model in models or MODELS:

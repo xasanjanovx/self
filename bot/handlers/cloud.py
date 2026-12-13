@@ -171,9 +171,9 @@ def render_cloud_text(full: dict[str, Any], lang: str = "ru", *, notice: str | N
             when = f" ({str(fc.get('at') or fc.get('day') or '')[:10]})"
             extra = f"\n   ↳ {h(str(fc['service']))}{when}"
         paid_line = (
-            f"🚨 <b>HA, yechilish boshlangan!</b>" + (f" ({why})" if why else "") + extra
+            "🚨 <b>HA, yechilish boshlangan!</b>" + (f" ({why})" if why else "") + extra
             if uz
-            else f"🚨 <b>ДА, списание началось!</b>" + (f" ({why})" if why else "") + extra
+            else "🚨 <b>ДА, списание началось!</b>" + (f" ({why})" if why else "") + extra
         )
     else:
         est = _fmt_iso_date(dep.get("estimated_start_date"))
@@ -192,15 +192,19 @@ def render_cloud_text(full: dict[str, Any], lang: str = "ru", *, notice: str | N
     if full["source"] == "bigquery_hybrid":
         sync_ts = str(full.get("last_export_at") or "")[:16].replace("T", " ")
         src_line = (
-            f"🔌 BigQuery (to'liq GCP) + Live" + (f" · {sync_ts} UTC" if sync_ts else "")
+            "🔌 BigQuery (to'liq GCP) + Live" + (f" · {sync_ts} UTC" if sync_ts else "")
             if uz
-            else f"🔌 BigQuery (весь GCP) + Live" + (f" · {sync_ts} UTC" if sync_ts else "")
+            else "🔌 BigQuery (весь GCP) + Live" + (f" · {sync_ts} UTC" if sync_ts else "")
         )
     elif full["source"] == "snapshot_live":
         src_line = "🎚️ " + (h(full["basis"]))
     else:
         src_line = "⚡ " + (h(full["basis"]))
 
+    if full["guard_enabled"] and not uz:
+        src_line += f"\nПауза с {gcloud.guard_cutoff():%d.%m.%Y} или при остатке ≤ $5. Остаток расчётный."
+        if full.get("guard_reason"):
+            src_line += "\n🛡️ " + h(full["guard_reason"])
     bonus_card = ui.card(
         f"<b>🎁 {'Bonus kreditlar' if uz else 'Бонусные кредиты'} ({_fmt_usd(bonus['total_usd'], 0)})</b>",
         [
@@ -294,6 +298,10 @@ def render_cloud_rich(full: dict[str, Any], lang: str = "ru", *, notice: str | N
     else:
         src_line = "⚡ " + h(full["basis"])
 
+    if full["guard_enabled"] and not uz:
+        src_line += f"<br>Пауза с {gcloud.guard_cutoff():%d.%m.%Y} или при остатке ≤ $5. Остаток расчётный."
+        if full.get("guard_reason"):
+            src_line += "<br>🛡️ " + h(full["guard_reason"])
     blocks = [
         f"<h1>☁️ {'Google Cloud Balans' if uz else 'Google Cloud Баланс'}</h1>",
         f"<p><i>{badge}</i></p>",

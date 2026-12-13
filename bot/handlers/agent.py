@@ -76,7 +76,18 @@ _STRONG = (
 )
 
 
+def read_only_request(text: str) -> bool:
+    return bool(re.search(
+        r"\b(?:ничего не (?:записывай|меняй|сохраняй|удаляй|включай|отправляй)|"
+        r"без (?:записи|изменений|сохранения|отправки)|только (?:посчитай|прикинь|черновик)|"
+        r"не записывай|не запоминай|не сохраняй|не отправляй|hech narsa yozma|faqat hisobla)\b",
+        tool_router.normalize(text),
+    ))
+
+
 def looks_like_command(text: str) -> bool:
+    if read_only_request(text):
+        return True
     low = f" {tool_router.normalize(text)} "
     if re.search(r"^\s*(?:нет[, ]|не так[, ]|yo'q[, ]|aslida |на самом деле )", low):
         return True
@@ -122,7 +133,7 @@ def static_prompt(profile: Profile, reply_lang: str | None = None) -> str:
         "Ты умный, точный и немногословный; понимаешь с полуслова, действуешь, а не переспрашиваешь. "
         "Ты ПОЛНОЦЕННЫЙ личный помощник, а не только финансовый: отвечаешь на любые вопросы (жизнь, здоровье, работа, учёба, техника, религия, советы, тексты), "
         "Отличай проверенные данные от оценок. Вместо общего «не могу» объясни, что недоступно, и предложи следующий шаг. Отсутствие данных не означает ноль. "
-        "Ты живой человек, а не робот: шутит — ответь с юмором, устал или расстроен — поддержи.\n"
+        "Говори естественно, оставайся честным о том, что ты ИИ. При грусти откликнись на конкретные слова человека. Если просят просто выслушать, не давай заданий, не делай выводов о характере и не составляй план. Можно задать один уместный вопрос. Сохраняй выбранное обращение. Когда пользователь возвращается к прежнему разговору, начни с последней подтверждённой договорённости. Если её нет в памяти, не придумывай. Намерение, оценка или пример расхода не считаются фактом оплаты. При исправлении меняй только выбранную операцию.\n"
         "Пользователь часто диктует голосом: опечатки, склейки слов, имена и бренды в другой транскрипции (Узум = Uzum, Хамкор = Hamkorbank) — "
         "восстанавливай смысл по контексту и данным, а не отвечай «не понял».\n"
         f"Валюта: {profile.currency}. Текущее время, память о нём и ДАННЫЕ (счета, долги, заметки, задачи) — в блоке «[КОНТЕКСТ …]» "
@@ -434,7 +445,10 @@ async def run_agent(
     # На сложные запросы владельца подключаем Pro (пока есть бонус $300 и $30 депозит не затронут), на простые — быстрый Flash
     smart = None
     if owner_chat and not use_free:
-        smart = ai_module.use_pro() if tier == "pro" else ai_module.use_smart()
+        if companion.load(profile.telegram_id).get("adaptive_chat") and not gcloud.studio_allowed():
+            smart = ai_module.use_owner_model(tier, history, text_only=not all_images and not document)
+        else:
+            smart = ai_module.use_pro() if tier == "pro" else ai_module.use_smart()
     try:
         return await _run_agent(
             profile, text, history, snapshot=snapshot, memory=memory, step_fn=step_fn, run_tool=run_tool,
@@ -504,6 +518,12 @@ async def _run_agent(
         system += "\nЕсли нужный инструмент не подключён, вызови load_tools и продолжай с новыми функциями."
     if not is_owner:
         decls = [d for d in decls if d["name"] not in tool_router.OWNER_ONLY_TOOLS]
+    if dynamic and read_only_request(text):
+        allowed = {"calculate", "ask_user", "find_records", "get_finance_stats", "get_nutrition_summary",
+                   "list_tasks", "list_reminders", "list_notes", "list_finance_entries", "list_budgets",
+                   "list_debts", "list_goals", "get_wake", "prayer_times", "prayer_times_city", "my_habits"}
+        decls = [d for d in decls if d["name"] in allowed]
+        system += "\nЭтот запрос только для чтения. Ничего не сохраняй и не отправляй, не подключай другие инструменты."
     budget = thinking_budget if thinking_budget is not None else settings.agent_thinking_budget
     # данные на сейчас — к его реплике, только в запрос (в историю не попадают): инструкция + инструменты остаются
     # неизменными до подключения дополнительных инструментов
@@ -648,6 +668,8 @@ async def handle_command(
     uid = profile.telegram_id
     from .. import billing
 
+    ephemeral = bool(re.search(r"\b(?:не (?:сохраняй|запоминай|записывай)|без сохранения|hech narsa yozma)\b",
+                               tool_router.normalize(text)))
     if billing.user_over_limit(uid):
         # клиент исчерпал дневной лимит ИИ (27.09): кнопки, меню и подъём работают, помощник — завтра
         await message.answer(profile.tr("🟡 На сегодня лимит ИИ-помощника исчерпан — завтра снова. Меню, кнопки и будильник работают как обычно.",
@@ -662,7 +684,7 @@ async def handle_command(
     except Exception:
         logger.exception("agent snapshot failed")
         snapshot = "(данные временно недоступны)"
-    memory = await extra.memory_prompt(uid)
+    memory = await extra.memory_prompt(uid, query=text)
     reply_lang = profile.lang
     try:
         from .. import persona as persona_mod
@@ -684,15 +706,18 @@ async def handle_command(
     except Exception:
         logger.exception("agent failed")
         undo.end_turn(uid)
-        await services.log_agent(uid, text=text, kind="error", ok=False)
+        if not ephemeral:
+            await services.log_agent(uid, text=text, kind="error", ok=False)
         return False
     mutated = undo.end_turn(uid)
-    save_history(uid, result.contents)
+    if not ephemeral:
+        save_history(uid, result.contents)
     ctx = result.ctx
     logger.info("agent: steps=%d tools=%s mutated=%s ask=%s", result.steps, ctx.calls, mutated, bool(ctx.ask))
-    await services.log_agent(uid, text=text, kind="asked" if ctx.ask else "handoff" if ctx.handoff else "agent",
-                             tools=",".join(ctx.calls), reply=result.text, ok=bool(ctx.calls or ctx.handoff or mutated or result.text))
-    if not ctx.handoff and not ctx.ask:
+    if not ephemeral:
+        await services.log_agent(uid, text=text, kind="asked" if ctx.ask else "handoff" if ctx.handoff else "agent",
+                                 tools=",".join(ctx.calls), reply=result.text, ok=bool(ctx.calls or ctx.handoff or mutated or result.text))
+    if not ephemeral and not ctx.handoff and not ctx.ask:
         await extra.remember_exchange(uid, text, result.text, when=profile.now.strftime("%d.%m %H:%M"))
 
     if ctx.handoff:

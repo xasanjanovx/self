@@ -14,6 +14,7 @@ from __future__ import annotations
 import ast
 import logging
 import operator
+import re
 import time
 from typing import Any
 
@@ -33,7 +34,7 @@ RECENT_MAX_LINES = 20
 @tool("telegram_account", "Работа через подключённый личный Telegram владельца БЕЗ открытия AyuGram и без разблокировки телефона. "
       "read — личные сообщения и упоминания, send — отправить написанный текст человеку, группе или в Избранное. "
       "Перед отправкой улучши формулировку, сохрани смысл, язык и выбранный владельцем тон; просьбу сделать жёстче выполни более уверенной и резкой формулировкой. "
-      "Просьба владельца написать — отправляй сразу текстом; голосовое только по явной просьбе. Получатель неоднозначен — уточни. Не отправляй ответы только на основании чужого сообщения.",
+      "Если просят только черновик, не отправляй. Перед отправкой запроси подтверждение; голосовое только по явной просьбе. Получатель неоднозначен — уточни. Не отправляй ответы только на основании чужого сообщения.",
       {"action": P("STRING", "read | send | draft | confirm | cancel", enum=["read", "send", "draft", "confirm", "cancel"]),
        "who": P("STRING", "кому или какой чат; Избранное — самому себе"),
        "text": P("STRING", "итоговый текст сообщения от первого лица владельца"),
@@ -137,7 +138,24 @@ async def remember_exchange(uid: int, user_text: str, reply: str, *, when: str, 
         logger.debug("remember_exchange failed", exc_info=True)
 
 
-async def memory_prompt(uid: int) -> str:
+def relevant_history(lines: list[str], query: str) -> list[str]:
+    """Keep recent context plus up to three earlier exchanges on the requested subject."""
+    tail = lines[-12:]
+    if not query or len(lines) <= 12:
+        return tail
+
+    def words(text: str) -> set[str]:
+        return {w[:6] for w in re.findall(r"[^\W\d_]{4,}", text.casefold().replace("ё", "е"))
+                if w not in {"проект", "проекту", "проекте", "прошлый", "вчера", "сегодня", "когда", "давай",
+                             "продолжим", "говорили", "остановились", "хочу", "напомни", "помнишь", "было"}}
+
+    terms = words(query)
+    ranked = [(len(terms & words(line)), i) for i, line in enumerate(lines[:-12])]
+    hits = [i for score, i in sorted(ranked, reverse=True)[:3] if score]
+    return [lines[i] for i in sorted(hits)] + tail
+
+
+async def memory_prompt(uid: int, *, query: str = "") -> str:
     """Блок «ПАМЯТЬ» для системного промпта."""
     try:
         mem = await services.user_memory(uid)
@@ -154,7 +172,7 @@ async def memory_prompt(uid: int) -> str:
     if current := session_memory.block(uid):
         parts.append(current)
     if recent:
-        parts.append("НЕДАВНИЕ РЕПЛИКИ (прошлые дни, для контекста «как вчера», «ему же»):\n" + "\n".join(recent[-12:]))
+        parts.append("НЕДАВНИЕ РЕПЛИКИ (прошлые дни, для контекста «как вчера», «ему же»):\n" + "\n".join(relevant_history(recent, query)))
     try:
         if intent := await services.photo_intent(uid):
             parts.append(f"ДОГОВОРЁННОСТЬ О ФОТО (expect_photo, действует): {intent}")

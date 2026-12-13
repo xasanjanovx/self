@@ -21,7 +21,7 @@ from typing import Any
 import httpx
 
 from . import billing
-from . import gcloud
+from . import gcloud, gcp_billing
 from . import categories as cats
 from .config import Settings
 
@@ -123,6 +123,13 @@ def _adapt(model: str, payload: dict[str, Any]) -> dict[str, Any]:
     """Настройки запроса под модель: «minimal» размышлений → «low» там, где minimal не поддерживается."""
     gc = payload.get("generationConfig") or {}
     tc = gc.get("thinkingConfig") or {}
+    if model.startswith("gemini-4-"):
+        gc = {k: v for k, v in gc.items() if k not in {"temperature", "topP", "topK"}}
+        if "thinkingBudget" in tc:
+            gc["thinkingConfig"] = thinking_config(model, int(tc["thinkingBudget"]))
+        elif str(tc.get("thinkingLevel", "")).lower() == "minimal":
+            gc["thinkingConfig"] = {**tc, "thinkingLevel": "low"}
+        return {**payload, "generationConfig": gc}
     if model in _NO_MINIMAL and str(tc.get("thinkingLevel") or "").lower() == "minimal":
         return {**payload, "generationConfig": {**gc, "thinkingConfig": {**tc, "thinkingLevel": "low"}}}
     return payload
@@ -134,7 +141,7 @@ def bonus_pro_allowed() -> bool:
     if not gcloud.active():
         return False
     try:
-        st = billing.gcp_full_status()
+        st = billing.gcp_full_status(bq_data=gcp_billing.cached())
         bonus = st.get("bonus") or {}
         dep = st.get("deposit") or {}
         if st.get("guard_triggered") or dep.get("started") or bonus.get("expired"):
@@ -147,6 +154,20 @@ def bonus_pro_allowed() -> bool:
 def pro_model() -> str:
     """Флагманская Pro-модель при активном бонусе, иначе умная Flash."""
     return PRO_MODEL if bonus_pro_allowed() else smart_model()
+
+
+HYDROGEN = "gemini-4-hydrogen"
+FAST_CHAT = "gemini-3.8-flash"
+_hydrogen_pause = 0.0
+
+
+def use_owner_model(tier: str, history: list[dict], *, text_only: bool) -> _cv.Token:
+    """Use Hydrogen for complex text on the guarded promotional account only."""
+    if (tier == "pro" and text_only and not _has_thought_signatures({"contents": history})
+            and _time.monotonic() >= _hydrogen_pause and gcloud.deposit_guard_enabled()
+            and bonus_pro_allowed() and not billing.over_limit()):
+        return _smart_turn.set(HYDROGEN)
+    return use_pro() if tier == "pro" else use_smart()
 
 
 def use_pro() -> _cv.Token:
@@ -392,6 +413,8 @@ def thinking_config(model: str, budget: int | None) -> dict[str, Any] | None:
     3.x — thinkingLevel (minimal/low/medium/high; по умолчанию у 3.x — high, т.е. медленно)."""
     if budget is None:
         return None
+    if model.startswith("gemini-4-"):
+        return {"thinkingLevel": "low" if budget <= 512 else "medium" if budget <= 2048 else "high"}
     if "gemini-3" in model:
         level = "minimal" if budget <= 0 else "low" if budget <= 512 else "medium" if budget <= 2048 else "high"
         return {"thinkingLevel": level}
@@ -419,6 +442,7 @@ def _output_cap(model: str, max_tokens: int, tc: dict[str, Any] | None) -> int:
 
 
 _VERTEX_FALLBACKS: dict[str, tuple[str, ...]] = {
+    HYDROGEN: (FAST_CHAT, "gemini-3-flash-preview"),
     "gemini-3.1-pro-preview": ("gemini-2.5-pro", "gemini-3-flash-preview", "gemini-2.5-flash"),
     "gemini-2.5-pro": ("gemini-3-flash-preview", "gemini-2.5-flash"),
     "gemini-3-flash-preview": ("gemini-2.5-flash",),
@@ -577,7 +601,19 @@ class AIService:
                 raise RuntimeError("нет VERTEX_API_KEY — этот запрос только через Vertex AI")
             # AI Studio закрыт — откатиться некуда, поэтому временные сбои (429/5xx/сеть) повторяем, а если модель перегружена —
             # пробуем запасную модель Vertex (только когда в истории нет thoughtSignature и ошибка не 401/403 по ключу).
-            data = await self._post_vertex(model, payload, attempts=_MAX_ATTEMPTS)
+            global _hydrogen_pause
+            # Only the first turn without signed tool calls may switch models.
+            probe = model == HYDROGEN and not _has_thought_signatures(payload)
+            if probe:
+                try:
+                    data = await asyncio.wait_for(self._post_vertex(model, payload, attempts=1), timeout=12)
+                except asyncio.TimeoutError:
+                    data = None
+                    self._last_vertex_status = None
+                if data is None:
+                    _hydrogen_pause = _time.monotonic() + 600
+            else:
+                data = await self._post_vertex(model, payload, attempts=_MAX_ATTEMPTS)
             auth_denied = self._last_vertex_status in {401, 403}
             if data is None and not auth_denied and not _has_thought_signatures(payload):
                 for alt in _VERTEX_FALLBACKS.get(model, ()):
@@ -586,6 +622,8 @@ class AIService:
                     alt_payload = _adapt_for_fallback(alt, payload)
                     logger.warning("Vertex fallback %s -> %s", model, alt)
                     data = await self._post_vertex(alt, alt_payload, attempts=2)
+                    if data is not None and _smart_turn.get() == model:
+                        _smart_turn.set(alt)
                     if data is not None or self._last_vertex_status in {401, 403}:
                         break
             if data is None:
@@ -711,10 +749,11 @@ class AIService:
         payload: dict[str, Any] = {
             "systemInstruction": {"parts": [{"text": system}]},
             "contents": contents,
-            "tools": [{"functionDeclarations": tools}],
-            "toolConfig": {"functionCallingConfig": {"mode": "AUTO"}},
             "generationConfig": gen_config,
         }
+        if tools:
+            payload["tools"] = [{"functionDeclarations": tools}]
+            payload["toolConfig"] = {"functionCallingConfig": {"mode": "AUTO"}}
         candidate = self._first_candidate(await self._post(model, payload))
         parts = [p for p in ((candidate.get("content") or {}).get("parts") or []) if isinstance(p, dict)]
         calls: list[tuple[str, dict[str, Any]]] = []
@@ -885,6 +924,8 @@ class AIService:
             raise RuntimeError("нет VERTEX_API_KEY — озвучка только через Vertex AI (AI Studio закрыт)")
         last_error = ""
         for n, (route, route_url, headers) in enumerate(routes):
+            if route == "vertex" and (reason := gcloud.guard_block_reason()):
+                raise gcloud.CloudBudgetGuardError(reason)
             usage: dict[str, Any] | None = None
             whole = bytearray() if cached is not None else None
             complete = False

@@ -731,7 +731,6 @@ async def cloud_billing_worker(bot: Bot) -> None:
 
     interval = max(300, int(os.getenv("GCP_BILLING_CHECK_SECONDS") or 1800))
     logger.info("Cloud billing watchdog worker started (interval=%ds)", interval)
-    await asyncio.sleep(20)
     while True:
         try:
             bq_data = None

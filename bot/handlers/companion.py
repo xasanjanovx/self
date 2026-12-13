@@ -1,4 +1,4 @@
-"""Частный диалог и отметки владельца. Работает без Gemini."""
+"""Личные отметки с автономными подсказками и отдельным диалогом через Vertex."""
 from __future__ import annotations
 
 import secrets
@@ -31,6 +31,7 @@ CLOSE = ("На сегодня всё", "close")
 CHAT_ROWS = [
     [("Есть чем поделиться", "good"), ("Было тяжело", "sad")],
     [("Скучно", "focus"), ("Пока работаю", "office")],
+    [("Поговорить с ИИ", "dialog")],
     [LISTEN, CLOSE],
 ]
 
@@ -150,6 +151,11 @@ async def page(profile: Profile, key: str, data: dict) -> tuple[str, list[list[B
         return ("Похоже, сейчас вам тяжело от того, что всё повторилось. Не нужно себя наказывать. "
                 "Какой момент в следующий раз можно изменить чуть раньше?",
                 [[("Скука", "focus"), ("Поздний час", "tired")], [("Остался один", "sad"), FAITH], [HOME]])
+    if key == "dialog":
+        return ("О чём вам сейчас хочется поговорить? Ответьте на это сообщение или напишите /talk и текст. "
+                "Беседу ведёт Gemini через Vertex. В этом режиме нет доступа к делам и счетам. "
+                "JES держит последние четыре обмена в памяти до 15 минут бездействия.",
+                [[("Завершить беседу", "end_dialog")]])
     if key == "talk":
         return ("Как вы сейчас, сэр? Можно просто поболтать.", CHAT_ROWS)
     if key == "good":
@@ -162,11 +168,11 @@ async def page(profile: Profile, key: str, data: dict) -> tuple[str, list[list[B
     if key == "sad":
         return ("Мне жаль, что сейчас тяжело. Не обязательно сразу находить слова. "
                 "Что вам ближе — немного поддержки или вместе подумать, как сделать чуть легче?",
-                [[LISTEN, ("Помоги немного", "relief")], [("Хочу отвлечься", "distract")], [FAITH, CLOSE]])
+                [[DIALOG], [LISTEN, ("Помоги немного", "relief")], [("Хочу отвлечься", "distract")], [FAITH, CLOSE]])
     if key == "listen":
         return ("Можно просто погрустить. Вам не нужно оправдываться, подводить итоги или обещать, "
                 "что завтра всё исправите. Если захочется, начните с «Мне сейчас…». Можно и помолчать.",
-                [[("Мне всё ещё тяжело", "comfort"), ("Стало полегче", "better")], [FAITH, CLOSE]])
+                [[DIALOG], [("Мне всё ещё тяжело", "comfort"), ("Стало полегче", "better")], [FAITH, CLOSE]])
     if key == "comfort":
         return ("Слышу вас. Тяжело, когда ждёшь от себя многого, а сил мало. "
                 "Даже в такой день вы заслуживаете доброго отношения к себе.", [[("Хочу отвлечься", "distract"), FAITH], [CLOSE]])
@@ -335,10 +341,75 @@ async def page(profile: Profile, key: str, data: dict) -> tuple[str, list[list[B
             [[TALK, ("Мне грустно", "sad")], [PAUSE, FOCUS], [EVENING, FAJR], [MONEY], [("Мои настройки", "settings"), ("Закрыть", "close")]])
 
 
+DIALOG_RULES = "Вы JES, личный ИИ-помощник. Пользователь хочет поговорить. Отвечайте на его языке и в выбранной им форме обращения, по-русски обычно на «вы». Откликнитесь на конкретные слова. Дайте человеку договорить. При просьбе просто послушать не давайте советов или заданий. Не используйте банальные ободрения, не приписывайте человеку чувства, события и диагнозы. Не утверждайте, что видите его экран, слышите его или что-то сделали. Не судите о вере. Предпочитайте 2–4 естественные фразы и максимум один уместный вопрос. Без отчётов и меню. Если просьба касается опасности или срочной помощи, приоритет у безопасности. У вас нет инструментов в этой беседе."
+DIALOG = ("Поговорить с ИИ", "dialog")
+DIALOG_TTL = 15 * 60
+
+
+def dialog_text(message: Message) -> str | None:
+    """Continue only explicit conversation. Other messages still reach the normal assistant."""
+    text = (message.text or "").strip()
+    if text.lower().startswith("/talk "):
+        return text[6:].strip()
+    if not text or text.startswith("/"):
+        return None
+    reply = getattr(message, "reply_to_message", None)
+    last = cache.get(message.chat.id, ("jes_dialog",))
+    if reply:
+        if last and reply.message_id == last[0]:
+            return text
+        markup = getattr(reply, "reply_markup", None)
+        if any(btn.callback_data == "comp:end_dialog" for row in getattr(markup, "inline_keyboard", []) for btn in row):
+            return text
+    if len(text) > 18 and any(w in text.lower() for w in (
+        "просто выслушай", "просто послушай", "хочу выговориться", "хочется выговориться",
+        "просто поговори со мной", "просто хочу поделиться", "shunchaki meni tingla",
+    )):
+        return text
+    return None
+
+
+async def dialog_reply(message: Message) -> None:
+    from .. import ai as models, gcloud
+    from ..context import ai
+    from ..secrets_guard import mask
+
+    uid = message.chat.id
+    text = dialog_text(message)
+    if not text:
+        return
+    prior = cache.get(uid, ("jes_dialog",))
+    reply = getattr(message, "reply_to_message", None)
+    contents = list(prior[1]) if prior and (not reply or reply.message_id == prior[0]) else []
+    contents.append({"role": "user", "parts": [{"text": mask(text)[:4000]}]})
+    try:
+        if not gcloud.deposit_guard_enabled() or gcloud.guard_block_reason():
+            raise gcloud.CloudBudgetGuardError("check billing")
+        with models.vertex_only():
+            result = await ai.agent_step(contents, system=DIALOG_RULES, tools=[],
+                                         model=models.smart_model(), thinking_budget=0, max_tokens=512)
+        if not result.text or result.calls:
+            raise ValueError("empty conversation")
+    except Exception:
+        await screen.send_note(message.bot, uid, "Сейчас свободный разговор недоступен. "
+                               "Можно выбрать поддержку без ИИ.", keyboard([[LISTEN, CLOSE]]), ttl=900)
+        return
+    answer = mask(result.text)[:3000]
+    contents.append({"role": "model", "parts": [{"text": answer}]})
+    mid = await screen.send_note(message.bot, uid, escape(answer) +
+                                 "\n\n<i>Продолжить — ответьте на это сообщение или напишите /talk и текст.</i>",
+                                 keyboard([[("Завершить беседу", "end_dialog")]]), parse_mode="HTML",
+                                 disable_web_page_preview=True, ttl=DIALOG_TTL)
+    if mid:
+        cache.put(uid, ("jes_dialog",), (mid, contents[-8:]), DIALOG_TTL)
+
+
 def request(message: Message) -> dict | bool:
     if not message.from_user or message.chat.type != "private" or message.chat.id != message.from_user.id:
         return False
     key = c.intent(message.text or "")
+    if dialog_text(message):
+        key = "dialog_reply"
     if not key:
         return False
     data = c.load(message.chat.id)
@@ -347,6 +418,9 @@ def request(message: Message) -> dict | bool:
 
 @router.message(request)
 async def show(message: Message, comp_key: str, comp_data: dict) -> None:
+    if comp_key == "dialog_reply":
+        await dialog_reply(message)
+        return
     profile = await get_profile(message.from_user)
     if comp_key == "calculate":
         body, rows = await jamaat_preview(profile, message.text or "")
@@ -364,8 +438,6 @@ async def click(callback: CallbackQuery, state: FSMContext) -> None:
         await answer_now(callback)
         return
     key = callback.data[5:]
-    if key in {"record", "jamaat"}:
-        await state.clear()
     if key == "chat:close":
         key = "close"
     elif key.startswith("chat:"):
@@ -373,6 +445,13 @@ async def click(callback: CallbackQuery, state: FSMContext) -> None:
         data = c.load(uid)
         data["unanswered"] = 0
         c.save(uid, data)
+    if key in {"record", "jamaat", "dialog"}:
+        await state.clear()
+    if key == "end_dialog":
+        prior = cache.get(uid, ("jes_dialog",))
+        if prior and prior[0] == msg.message_id:
+            cache.invalidate(uid, "jes_dialog")
+        key = "close"
     if key == "close":
         await answer_now(callback)
         await msg.delete()
@@ -435,6 +514,8 @@ async def click(callback: CallbackQuery, state: FSMContext) -> None:
         key = "settings"
     await answer_now(callback)
     body, rows = await page(profile, key, data)
+    if key == "dialog":
+        cache.put(uid, ("jes_dialog",), (msg.message_id, []), DIALOG_TTL)
     try:
         await msg.edit_text(body, reply_markup=keyboard(rows), parse_mode="HTML", disable_web_page_preview=True)
     except Exception as exc:
