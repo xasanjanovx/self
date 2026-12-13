@@ -216,7 +216,13 @@ async def _brief_tick(bot: Bot) -> None:
             if us.get("brief_evening", True) and minutes_now - (e_h * 60 + e_m) <= 120:
                 try:
                     text = await briefs.evening_brief(profile)   # None — ничего важного, молчим (07.10)
-                    if text:
+                    from . import companion
+                    if text and companion.load(telegram_id).get("buttons"):
+                        from .handlers.companion import evening_buttons
+
+                        await screen_mod.send_note(bot, telegram_id, text, evening_buttons(local_now.date()),
+                                                   parse_mode="HTML", ttl=9 * 3600)
+                    elif text:
                         await screen_mod.send_rich_note(
                             bot, telegram_id, rich_post.brief_to_rich_html(text),
                             fallback_text=text, ttl=9 * 3600,
@@ -660,6 +666,21 @@ async def reminder_worker(bot: Bot) -> None:
     logger.info("Reminder worker started")
     while True:
         try:
+            from . import companion
+            from .handlers.companion import keyboard
+            from . import screen as morning_screen
+            from zoneinfo import ZoneInfo
+
+            for uid in settings.allowed_telegram_ids:
+                try:
+                    if not blocked.is_blocked(uid) and companion.consume_morning(uid, datetime.now(ZoneInfo("Asia/Tashkent"))):
+                        await morning_screen.send_note(
+                            bot, uid, "Доброе утро, сэр. Пора встать. Начните с того, чтобы сесть и поставить ноги на пол.",
+                            keyboard([[("Я встал", f"mark:{datetime.now(ZoneInfo('Asia/Tashkent')).date()}:up:1")]]),
+                            ttl=1800, min_age=60,
+                        )
+                except Exception:
+                    logger.warning("Personal morning reminder failed", exc_info=True)
             await _reminder_tick(bot)
             await _task_tick(bot)
             await _daily_tick(bot)

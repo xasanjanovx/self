@@ -18,6 +18,7 @@ logger = logging.getLogger(__name__)
 CITIES: list[tuple[str, str, str, float, float]] = [
     ("tashkent", "Ташкент", "Toshkent", 41.2995, 69.2401),
     ("andijan", "Андижан", "Andijon", 40.7821, 72.3442),
+    ("asaka", "Асака", "Asaka", 40.6333, 72.2333),
     ("namangan", "Наманган", "Namangan", 40.9983, 71.6726),
     ("fergana", "Фергана", "Farg'ona", 40.3894, 71.7874),
     ("kokand", "Коканд", "Qo'qon", 40.5286, 70.9425),

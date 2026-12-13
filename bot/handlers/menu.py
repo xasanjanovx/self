@@ -445,8 +445,13 @@ async def cmd_help(message: Message, state: FSMContext) -> None:
     profile = await get_profile(message.from_user)
     await state.clear()
     await safe_delete(message)
+    from .. import companion
+
+    text = HELP_UZ if profile.lang == "uz" else HELP_RU
+    if companion.load(profile.telegram_id):
+        text = "/jes · Мой день    /pause · Поддержка\n/fajr · Фаджр    /saving · Расходы\n\n" + text
     await screen_mod.show_screen(
-        message.bot, message.chat.id, HELP_UZ if profile.lang == "uz" else HELP_RU, back_to_menu_keyboard(profile.lang), force_new=True
+        message.bot, message.chat.id, text, back_to_menu_keyboard(profile.lang), force_new=True
     )
 
 

@@ -37,10 +37,14 @@ async def facts(profile: Profile) -> dict[str, Any]:
     period = fin.period_for("week", today)
     out: dict[str, Any] = {"start": period.start, "end": today}
     try:
-        stats = fin.compute_stats(await services.finance_entries(uid), period)
+        entries = await services.finance_entries(uid)
+        stats = fin.compute_stats(entries, period)
         out["money"] = {"spent": stats.expense, "income": stats.income, "prev_spent": stats.prev_expense,
                         "change_pct": stats.expense_change_pct(), "ops": stats.ops,
                         "top": [(cats.label(k, profile.lang, with_emoji=False), v) for k, v, _ in stats.by_category[:3]]}
+        from . import companion
+        if companion.load(uid):
+            out["insight"] = companion.week_insight(entries, today, profile.currency)
     except Exception:
         logger.warning("weekly: деньги", exc_info=True)
     if db.available("tasks"):
@@ -96,13 +100,15 @@ def text(profile: Profile, f: dict[str, Any]) -> str:
     tr = profile.tr
     lines = [f"🗓 <b>{tr('Итоги недели', 'Hafta yakuni')}</b> · {f['start']:%d.%m}–{f['end']:%d.%m}"]
     m = f.get("money")
-    if m:
+    if m and (not f.get("insight") or m.get("spent")):
         change = m.get("change_pct")
-        trend = "" if change is None else f" ({'▲' if change >= 0 else '▼'}{abs(change):.0f}%)"
+        trend = "" if change is None or f.get("insight") else f" ({'▲' if change >= 0 else '▼'}{abs(change):.0f}%)"
         top = f"{m['top'][0][0]} {fin.fmt_money(m['top'][0][1])}" if m.get("top") else ""
         lines.append(f"💸 <b>{fin.fmt_money(m['spent'])}</b> {profile.currency}{trend}" + (f" · {top}" if top else "")
                      + (f" · 💰 {fin.fmt_money(m['income'])}" if m.get("income") else ""))
-    if (take := _takeaway(profile, f)):
+    if f.get("insight"):
+        lines.append(f["insight"])
+    elif (take := _takeaway(profile, f)):
         lines.append(take)
     t = f.get("tasks")
     if t and (t["done"] or t["open"]):

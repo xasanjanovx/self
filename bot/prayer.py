@@ -39,6 +39,11 @@ def parse_hhmm(value: str | None) -> time | None:
 
 async def timings(day: date, *, latitude: float = ANDIJAN[0], longitude: float = ANDIJAN[1], method: int = 3) -> dict[str, str]:
     """{'Fajr': '04:27', …} на указанный день. Пустой словарь — если не смогли получить."""
+    if (round(latitude, 4), round(longitude, 4)) == (40.6333, 72.2333):
+        from .companion import asaka
+
+        if local := await asaka(day):
+            return dict(zip(ORDER, local))
     key = (day.isoformat(), round(latitude, 4), round(longitude, 4), int(method), ASR_SCHOOL)
     if key in _cache:
         return _cache[key]

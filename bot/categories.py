@@ -49,7 +49,7 @@ EXPENSE: tuple[Category, ...] = (
         "havas", "makro", "korzinka", "bozor", "oziq", "non ", "sut", "go'sht", "gosht", "sabzavot", "meva", "market",
     )),
     Category("transport", "🚕", "Транспорт", "Transport", "expense", (
-        "транспорт", "такси", "яндекс", "yandex", "метро", "автобус", "маршрут", "бензин", "заправ", "парков",
+        "транспорт", "дорога", "такси", "яндекс", "yandex", "метро", "автобус", "маршрут", "бензин", "заправ", "парков",
         "проезд", "поезд", "самолет", "самолёт", "билет", "мойка", "шиномонтаж", "ремонт машин", "масло",
         "taksi", "metro", "avtobus", "marshrut", "benzin", "yoqilg'i", "yoqilgi", "zapravka", "parkovka",
         "yo'l", "yol kira", "poyezd", "samolyot", "chipta", "moyka", "mashina",

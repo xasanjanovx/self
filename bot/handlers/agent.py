@@ -34,6 +34,7 @@ from .. import tool_router
 from ..about import ABOUT_SELF
 from .. import agent_tools_extra as extra
 from .. import cache
+from .. import companion
 from .. import services
 from .. import categories as cats
 from .. import emoji as pe
@@ -489,6 +490,7 @@ async def _run_agent(
     contents = list(history) + [{"role": "user", "parts": parts}]
     system = static_prompt(profile, reply_lang) + system_extra
     dynamic = decls is None
+    require_approval = dynamic and is_owner and bool(companion.load(profile.telegram_id))
     if decls is None:
         decls = tool_router.select_tools(
             tools.declarations(),
@@ -553,6 +555,9 @@ async def _run_agent(
                 result = {"error": "Инструмент недоступен. Используй только предложенные функции."}
             elif name == "load_tools" and dynamic:
                 result = tool_router.expand_tools(decls, args.get("domains"), tools.declarations(), is_owner=is_owner)
+            elif require_approval and companion.important(name, args):
+                ctx.ask = companion.prepare_approval(name, args)
+                result = {"status": "Ожидается отдельное подтверждение кнопкой. Ничего не выполнено."}
             elif key in completed:
                 result = {"already_executed": True, "previous_result": completed[key]}
             else:
@@ -648,6 +653,7 @@ async def handle_command(
         await message.answer(profile.tr("🟡 На сегодня лимит ИИ-помощника исчерпан — завтра снова. Меню, кнопки и будильник работают как обычно.",
                                         "🟡 Bugungi AI-yordamchi limiti tugadi — ertaga yana. Menyu, tugmalar va uyg‘otish odatdagidek ishlaydi."))
         return True
+    cache.invalidate(uid, "comp_approval")
     cache.put(uid, ("agent_ask",), None, 1)  # новый ход — прошлый вопрос с кнопками больше не ждёт ответа
     await show_progress(message, profile.tr("⏳ Понял, делаю…", "⏳ Tushundim, bajaryapman…"))
     undo.begin_turn(uid)
@@ -683,7 +689,7 @@ async def handle_command(
     mutated = undo.end_turn(uid)
     save_history(uid, result.contents)
     ctx = result.ctx
-    logger.info("agent: steps=%d tools=%s mutated=%s handoff=%s ask=%s", result.steps, ctx.calls, mutated, ctx.handoff, bool(ctx.ask))
+    logger.info("agent: steps=%d tools=%s mutated=%s ask=%s", result.steps, ctx.calls, mutated, bool(ctx.ask))
     await services.log_agent(uid, text=text, kind="asked" if ctx.ask else "handoff" if ctx.handoff else "agent",
                              tools=",".join(ctx.calls), reply=result.text, ok=bool(ctx.calls or ctx.handoff or mutated or result.text))
     if not ctx.handoff and not ctx.ask:
@@ -697,6 +703,14 @@ async def handle_command(
     if own_message:
         await safe_delete(message)
     reply = i18n.keep(render_reply(result.text))
+    if ctx.ask and "approval" in ctx.ask:
+        token = companion.store_approval(uid, ctx.ask["approval"])
+        await state.clear()
+        kb = InlineKeyboardMarkup(inline_keyboard=[[
+            _btn("Подтвердить", f"compact:yes:{token}"), _btn("Отмена", f"compact:no:{token}")
+        ]])
+        await show_panel(message, state, f"{html.escape(result.text)}\n\n<i>Подтверждение действует 5 минут.</i>", kb)
+        return True
     if ctx.ask:
         options = list(ctx.ask.get("options") or [])
         cache.put(uid, ("agent_ask",), options, ASK_TTL)
@@ -725,6 +739,39 @@ async def handle_command(
     if voice:
         await _send_voice_reply(message, profile, result.text)
     return True
+
+
+@router.callback_query(F.data.startswith("compact:"))
+async def cb_approve(callback: CallbackQuery) -> None:
+    uid = callback.from_user.id
+    parts = callback.data.split(":")
+    if (len(parts) != 3 or not callback.message or callback.message.chat.id != uid
+            or not companion.load(uid) or not (action := companion.take_approval(uid, parts[2]))):
+        await answer_now(callback, "Подтверждение устарело", alert=True)
+        return
+    await answer_now(callback)
+    profile = await get_profile(callback.from_user)
+    accepted = parts[1] == "yes"
+    changed = False
+    reply = "Отменено. Действие не выполнено."
+    if accepted:
+        name, args = action
+        ctx = tools.ToolContext(profile=profile, text="")
+        undo.begin_turn(uid)
+        try:
+            result = await tools.run(name, args, ctx)
+        finally:
+            changed = undo.end_turn(uid)
+        if (result.get("error") or result.get("ask_exactly") or result.get("confirm_needed")
+                or result.get("ok") is False or ctx.ask or result.get("deleted") == []):
+            reply = "Выполнение не подтверждено. Проверьте результат и уточните запрос."
+        else:
+            reply = "Действие выполнено."
+    history = load_history(uid)
+    history.extend([{"role": "user", "parts": [{"text": "Подтвердить" if accepted else "Отмена"}]},
+                    {"role": "model", "parts": [{"text": reply}]}])
+    save_history(uid, history)
+    await safe_edit(callback, reply, _reply_kb(profile.lang, undo_available=changed))
 
 
 @router.callback_query(F.data.startswith("agent:opt:"))

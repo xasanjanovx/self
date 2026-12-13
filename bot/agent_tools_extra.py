@@ -148,6 +148,9 @@ async def memory_prompt(uid: int) -> str:
     parts = []
     if facts:
         parts.append("ПАМЯТЬ О ПОЛЬЗОВАТЕЛЕ (факты, которые он сообщал раньше):\n" + "\n".join(f"• {f}" for f in facts))
+    from . import companion
+    if preferences := companion.prompt(uid):
+        parts.append(preferences)
     if current := session_memory.block(uid):
         parts.append(current)
     if recent:

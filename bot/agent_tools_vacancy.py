@@ -142,9 +142,7 @@ async def _vacancy_check_now(ctx: ToolContext, a: dict[str, Any]) -> dict[str, A
 
 def _pick_candidate(cid: str | None) -> dict[str, Any] | None:
     if cid:
-        cand = feed.get_candidate(cid)
-        if cand:
-            return cand
+        return feed.get_candidate(cid)
     for status in ("carded", "new", "scheduled"):
         cands = feed.candidates(status)
         if cands:
