@@ -187,7 +187,11 @@ def prompt(uid: int) -> str:
     return (
         "Предпочтения владельца. Тон спокойный, доброжелательный, деловой. Обращайтесь на вы. "
         "Предлагайте один посильный шаг, без споров, стыда, оценки личности, навязчивых советов и видео. "
-        "Если трудно, сначала выслушайте. Не обещайте лечение, изменение роста или внешности. "
+        "Если человеку грустно, сначала откликнитесь на то, что он рассказал. "
+        "Дайте ему договорить. Если просит просто побыть рядом, никаких заданий и планов. "
+        "В обычной беседе можно задать один тёплый вопрос по смыслу. Не превращайте её в отчёт. "
+        "При скуке уточните контекст, если нужно. Не притворяйтесь, что видите экран или знаете местоположение. "
+        "Время джамаата узнавайте у владельца, не подменяйте его временем начала фаджра. Не обещайте лечение, изменение роста или внешности. "
         "Вопросы ислама разбирайте в ханафитской традиции, со ссылкой на проверенный источник. "
         "Не выносите личных фетв и не судите о вере. Если источник не проверен, скажите об этом. "
         "Нужны отдельные подтверждения важных действий. Не считайте пропущенную отметку неудачей. "
@@ -228,8 +232,9 @@ async def asaka(day: date) -> tuple[str, ...] | None:
                 page.raise_for_status()
                 html = page.text
         except httpx.HTTPError:
-            return None
+            html = ""
         if not parse_asaka(html, day):
+            _calendar[key] = (time.monotonic() + 180, "")
             return None
         if len(_calendar) >= 3:
             _calendar.clear()
@@ -237,26 +242,122 @@ async def asaka(day: date) -> tuple[str, ...] | None:
     return parse_asaka(html, day)
 
 
+def chat_due(data: dict, now: datetime, settings: dict) -> bool:
+    """Only inside an existing evening brief. Back off if buttons are ignored."""
+    if not (data.get("friendly") and data.get("buttons") and settings.get("proactive", True)
+            and settings.get("brief_evening", True) and 18 <= now.hour < 22):
+        return False
+    if not data.get("last_chat"):
+        return True
+    try:
+        last = date.fromisoformat(data["last_chat"])
+    except (TypeError, ValueError):
+        return False
+    interval = (4, 8, 14)[min(2, max(0, data.get("unanswered", 0)))]
+    return (now.date() - last).days >= interval
+
+
+def chat_sent(uid: int, day: date) -> None:
+    data = load(uid)
+    if data:
+        data["last_chat"] = day.isoformat()
+        data["unanswered"] = min(2, data.get("unanswered", 0) + 1)
+        data["chat_index"] = data.get("chat_index", 0) + 1
+        save(uid, data)
+
+
+def available_tasks(tasks: list[dict], day: date) -> list[dict]:
+    rows = [t for t in tasks if not t.get("done") and str(t.get("text") or "").strip()
+            and (not t.get("due_date") or str(t["due_date"]) <= day.isoformat())]
+    return sorted(rows, key=lambda t: (str(t.get("due_date") or "9999-12-31"), str(t.get("due_time") or "24:00")))
+
+
+def jamaat_request(text: str, now: datetime) -> tuple[datetime, int] | None:
+    match = re.fullmatch(
+        r"джамаат\s+(?:(сегодня|завтра)\s+)?(?:в\s+)?([01]?[0-9]|2[0-3]):([0-5][0-9])\s+за\s+"
+        r"([1-9][0-9]{0,2})(?:\s*мин(?:ут[уыа]?)?)?", text.strip(" .!?").lower())
+    if not match or int(match[4]) > 180:
+        return None
+    at = now.replace(hour=int(match[2]), minute=int(match[3]), second=0, microsecond=0)
+    if match[1] == "завтра" or (not match[1] and at <= now):
+        at += timedelta(days=1)
+    return at, int(match[4])
+
+
+def mosque_estimate(data: dict, day: date, pair: tuple[str, ...], tz) -> tuple[datetime, datetime] | None:
+    offset, walk = data.get("jamaat_after"), data.get("walk_minutes")
+    if not isinstance(offset, int) or not isinstance(walk, int) or not 0 < walk < offset < 180:
+        return None
+    dawn, sunrise = [datetime.strptime(f"{day} {value}", "%Y-%m-%d %H:%M").replace(tzinfo=tz)
+                     for value in pair[:2]]
+    approx = dawn + timedelta(minutes=offset)
+    if approx >= sunrise:
+        return None
+    margin = data.get("walk_margin", 0)
+    if not isinstance(margin, int) or not 0 <= margin < offset - walk:
+        return None
+    return approx, approx - timedelta(minutes=walk + margin)
+
+
+async def departure(at: datetime, minutes: int, now: datetime) -> tuple[datetime | None, str]:
+    pair = await asaka(at.date())
+    if not pair:
+        return None, "Не удалось сверить расписание Асаки. Попробуйте позже."
+    if not pair[0] <= at.strftime("%H:%M") < pair[1]:
+        return None, (f"На {at:%d.%m} в расписании Асаки фаджр в {pair[0]}, восход в {pair[1]}. "
+                      "Проверьте дату и время джамаата в мечети.")
+    wake = at - timedelta(minutes=minutes)
+    if wake <= now:
+        return None, "На сборы и дорогу уже не хватает указанного времени. Проверьте дату или укажите «завтра»."
+    return wake, (f"Джамаат по вашим данным · {at:%d.%m в %H:%M}\n"
+                  f"Сборы и дорога · {minutes} мин\nПодъём · <b>{wake:%d.%m в %H:%M}</b>\n"
+                  f"По расписанию Асаки фаджр в {pair[0]}, восход в {pair[1]}.")
+
+
 def intent(text: str) -> str | None:
     word = " ".join(text.lower().strip(" .!?").split())
     word = re.sub(r"^(?:джес|jes|джесс)[, ]+", "", word)
-    if word in {"/start jes", "/start pause", "/start fajr", "/start saving", "/start evening", "/start focus"}:
+    if word in {"/start jes", "/start pause", "/start fajr", "/start saving", "/start evening", "/start focus", "/start talk"}:
         word = "/" + word.split()[1]
-    if word in {"/jes", "мой день", "как мне начать", "что делать сейчас", "давай поговорим"}:
+    if word in {"/talk", "давай поговорим", "поговори со мной", "давай поболтаем", "хочу просто поговорить",
+                "просто поговорить", "хочу поговорить", "поболтаем", "как дела"}:
+        return "talk"
+    if word in {"просто поддержи", "без советов", "просто побудь рядом", "побудь рядом"}:
+        return "listen"
+    if word == "на работе скучно":
+        return "office"
+    if word == "дома скучно":
+        return "at_home"
+    if word in {"хочу в инстаграм", "тянет в инстаграм", "залип в инстаграме", "хочу открыть инстаграм"}:
+        return "scroll"
+    if word in {"джамаат", "/jamaat", "когда вставать на фаджр"}:
+        return "jamaat"
+    if re.match(r"^джамаат\s+(?:(?:сегодня|завтра)\s+)?(?:в\s+)?[0-9]", word):
+        return "calculate"
+    if word in {"/jes", "мой день", "как мне начать", "что делать сейчас"}:
         return "home"
     if word in {"/evening", "мой вечер", "я закончил играть", "вечер", "мои привычки"}:
         return "evening"
     if word in {"я сорвался", "я опять сорвался", "снова сорвался"}:
         return "reset"
-    if word in {"мне грустно", "грустно", "мне плохо на душе"}:
+    if word in {"мне грустно", "грустно", "мне плохо на душе", "мне просто грустно", "поддержи меня", "мне очень грустно", "мне одиноко"}:
         return "sad"
     if word in {"меня тянет", "помоги остановиться"}:
         return "urge"
     if word in {"/pause", "пауза", "мне трудно", "мне тяжело", "нужна поддержка"}:
         return "pause"
+    if re.fullmatch(r"(?:мне |я )?(?:(?:просто|так|сейчас|сегодня|опять|снова|очень|что-то) ){0,4}"
+                    r"(?:грустно|тоскливо|одиноко|расстроен|загрустил|тяжело на душе|плохо на душе)"
+                    r"(?:,? (?:даже не знаю почему|не знаю почему|хочу просто поговорить|поддержи меня))?", word):
+        return "sad"
+    if re.fullmatch(r"(?:мне )?(?:(?:так|сейчас|сегодня|очень|опять|просто) ){0,3}скучно"
+                    r"(?: (на работе|дома))?(?:,? (?:хочу|тянет|хочется) (?:в инстаграм|в cs2|играть|поиграть))?", word):
+        if "на работе" in word:
+            return "office"
+        return "at_home" if "дома" in word else "focus"
     if word in {"я устал", "устал", "тяжёлый день", "очень устал", "нет сил"}:
         return "tired"
-    if word in {"мне скучно", "скучно", "чем заняться", "я не знаю чем заняться", "/focus"}:
+    if word in {"чем заняться", "я не знаю чем заняться", "/focus"}:
         return "focus"
     if word in {"/saving", "как сэкономить", "где сэкономить", "на чем сэкономить", "на чём сэкономить",
                 "мои расходы за неделю", "разбери расходы", "на чем я могу сэкономить", "как мне экономить"}:
@@ -268,7 +369,7 @@ def intent(text: str) -> str | None:
         return "fajr"
     if word in {"вера", "напомни о надежде", "я мунафик", "я лицемер", "мне стыдно"}:
         return "faith"
-    if word in {"ещё катка", "еще катка", "хочу поиграть", "хочу играть", "ещё одну катку", "ещё матч"}:
+    if word in {"ещё катка", "еще катка", "хочу поиграть", "хочу в кс", "хочу в cs2", "хочу поиграть в cs2", "хочу играть", "ещё одну катку", "ещё матч"}:
         return "game"
     return None
 
@@ -340,6 +441,56 @@ def take_approval(uid: int, token: str) -> tuple | None:
         cache.invalidate(uid, "comp_approval")
         return saved[1]
     return None
+
+
+def fajr_delay(data: dict) -> int:
+    minutes = data.get("fajr_delay", 0)
+    return minutes if isinstance(minutes, int) and 0 <= minutes <= 30 else 0
+
+
+def fajr_notification(data: dict, day: date, pair: tuple[str, ...], tz) -> datetime | None:
+    at = datetime.strptime(f"{day}:{pair[0]}", "%Y-%m-%d:%H:%M").replace(tzinfo=tz)
+    at += timedelta(minutes=fajr_delay(data))
+    if at.date() == day and at.strftime("%H:%M") < pair[1]:
+        return at
+    return None
+
+
+async def daily_fajr_due(uid: int, now: datetime) -> bool:
+    """Use only today's Asaka time. Recheck on a new date and after a restart."""
+    data = load(uid)
+    day = now.date().isoformat()
+    if (not data.get("daily_fajr") or data.get("last_fajr") == day or now.hour >= 10
+            or data.get("morning")):
+        return False
+    pair = await asaka(now.date())
+    data = load(uid)
+    if not data.get("daily_fajr") or data.get("last_fajr") == day or data.get("morning"):
+        return False
+    if pair:
+        at = fajr_notification(data, now.date(), pair, now.tzinfo)
+        if not at:
+            return False
+        token = at.strftime("%Y-%m-%d:%H:%M")
+        if token != data.get("fajr_backup"):
+            data["fajr_backup"] = token
+            save(uid, data)
+    else:
+        token = str(data.get("fajr_backup") or "")
+        if not token.startswith(day + ":"):
+            return False
+    try:
+        at = datetime.strptime(token, "%Y-%m-%d:%H:%M").replace(tzinfo=now.tzinfo)
+    except ValueError:
+        return False
+    return at <= now <= at + timedelta(minutes=5)
+
+
+def mark_fajr_sent(uid: int, now: datetime) -> None:
+    data = load(uid)
+    if data:
+        data["last_fajr"] = now.date().isoformat()
+        save(uid, data)
 
 
 def consume_morning(uid: int, now: datetime) -> bool:

@@ -217,7 +217,20 @@ async def _brief_tick(bot: Bot) -> None:
                 try:
                     text = await briefs.evening_brief(profile)   # None — ничего важного, молчим (07.10)
                     from . import companion
-                    if text and companion.load(telegram_id).get("buttons"):
+                    data = companion.load(telegram_id)
+                    if companion.chat_due(data, local_now, us) and len(text or "") <= 3900:
+                        from .handlers.companion import CHAT_ROWS, keyboard, opener
+
+                        intro = opener(data)
+                        rows = [[(label, "chat:" + key) for label, key in row] for row in CHAT_ROWS]
+                        rows.insert(-1, [("Мой вечер", "chat:evening")])
+                        mid = await screen_mod.send_note(
+                            bot, telegram_id, (text + "\n\n" if text else "") + intro, keyboard(rows),
+                            parse_mode="HTML", ttl=9 * 3600, disable_notification=not text,
+                        )
+                        if mid is not None:
+                            companion.chat_sent(telegram_id, local_now.date())
+                    elif text and data.get("buttons"):
                         from .handlers.companion import evening_buttons
 
                         await screen_mod.send_note(bot, telegram_id, text, evening_buttons(local_now.date()),
@@ -673,12 +686,26 @@ async def reminder_worker(bot: Bot) -> None:
 
             for uid in settings.allowed_telegram_ids:
                 try:
-                    if not blocked.is_blocked(uid) and companion.consume_morning(uid, datetime.now(ZoneInfo("Asia/Tashkent"))):
-                        await morning_screen.send_note(
-                            bot, uid, "Доброе утро, сэр. Пора встать. Начните с того, чтобы сесть и поставить ноги на пол.",
-                            keyboard([[("Я встал", f"mark:{datetime.now(ZoneInfo('Asia/Tashkent')).date()}:up:1")]]),
+                    if blocked.is_blocked(uid):
+                        continue
+                    local = datetime.now(ZoneInfo("Asia/Tashkent"))
+                    daily = await companion.daily_fajr_due(uid, local)
+                    if daily or companion.consume_morning(uid, local):
+                        greeting = ("Доброе утро, сэр. В Асаке началось время фаджра. Пора вставать и собираться в мечеть."
+                                    if daily else "Доброе утро, сэр. Пора вставать и собираться в мечеть.")
+                        if daily:
+                            schedule = await companion.asaka(local.date())
+                            if schedule:
+                                times = companion.mosque_estimate(companion.load(uid), local.date(), schedule, local.tzinfo)
+                                if times:
+                                    greeting += f" По вашему плану выход к {times[1]:%H:%M}, джамаат примерно в {times[0]:%H:%M}."
+                        mid = await morning_screen.send_note(
+                            bot, uid, greeting,
+                            keyboard([[("Я встал", f"mark:{local.date()}:up:1")]]),
                             ttl=1800, min_age=60,
                         )
+                        if mid is not None:
+                            companion.mark_fajr_sent(uid, local)
                 except Exception:
                     logger.warning("Personal morning reminder failed", exc_info=True)
             await _reminder_tick(bot)
