@@ -377,12 +377,15 @@ def _action(turn: PhoneTurn, kind: str, /, **fields: Any) -> dict[str, Any]:
 @ptool("phone_call", "Обычный звонок с телефона человеку из контактов или на номер («позвони маме», «набери Алишера», «qo'ng'iroq qil dadamga»).",
        {"who": WHO, "variants": VARIANTS}, ("who",))
 async def _phone_call(turn: PhoneTurn, ctx: ToolContext, a: dict[str, Any]) -> dict[str, Any]:
-    if re.search(r"\b(?:телеграм\w*|telegram|аюграм\w*|ayugram)\b", str(a.get("who") or ""), re.I) and not names.is_self(a.get("who")):
-        return await _telegram_call(turn, ctx, a)
-    # 29.09 журнал: «позвони мне через телеграм» — модель звала контакт «Telegram» / «через телеграм» («В контактах нет»).
-    # «Через Telegram» — способ звонка, а не человек: без имени это «позвони мне»
-    who = re.sub(r"\b(через|по|в|orqali)?\s*(телеграм\w*|telegram\w*|tg)\b", " ", str(a.get("who") or ""), flags=re.IGNORECASE)
-    a = {**a, "who": " ".join(who.split()) or "мне"}
+    # Способ звонка не является именем. «Мне через Telegram» и «маме через Telegram» — разные действия.
+    raw = str(a.get("who") or "").strip()
+    via = re.compile(r"\b(?:(?:через|по|в)\s+)?(?:телеграм\w*|telegram|аюграм\w*|ayugram|tg)(?:\s+orqali)?\b", re.I)
+    who = " ".join(via.sub(" ", raw).split())
+    if via.search(raw) and who and not names.is_self(who):
+        return await _telegram_call(turn, ctx, {**a, "who": who})
+    if not raw:
+        return {"error": "Кому позвонить?"}
+    a = {**a, "who": who or "мне"}
     if names.is_self(a.get("who")):
         # «позвони мне (через Telegram)» — звонит помощник JES в Telegram (как «позвони мне» в боте); 27.09 он просил,
         # а JES переспрашивал «Кому позвонить?»

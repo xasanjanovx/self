@@ -147,7 +147,7 @@ def test_person_card_goes_to_chat_with_sources_and_sets_topic(monkeypatch):
         assert "Том Хэнкс" in query
         return "КРАТКО: Американский актёр, два «Оскара».\n\n👤 **Кто это**\nТом Хэнкс, род. 1956.", [("imdb.com", "https://imdb.com/x?a=1&b=2")]
 
-    async def fake_deliver(uid, card_html, extra_line):  # noqa: ANN001
+    async def fake_deliver(uid, card_html, extra_line, *, raw_body, title):  # noqa: ANN001
         sent.extend([card_html, extra_line])
         return True
 
@@ -196,7 +196,7 @@ def test_voice_request_answers_at_once_and_builds_the_card_in_background(monkeyp
         order.append("search")
         return "КРАТКО: Фильм Нолана.\n\n🎬 Интерстеллар", []
 
-    async def fake_deliver(uid, card_html, extra_line):  # noqa: ANN001
+    async def fake_deliver(uid, card_html, extra_line, *, raw_body, title):  # noqa: ANN001
         order.append("card")
         return True
 

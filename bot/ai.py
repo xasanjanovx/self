@@ -1331,10 +1331,15 @@ class AIService:
                     thinking_budget=budget,
                     max_tokens=4096,
                 )
-                data = extract_json(text)
-                if isinstance(data, dict):
+                parsed = extract_json(text)
+                # Gemini иногда оборачивает единственную карточку в массив.
+                # Из нескольких вакансий молча выбирать первую нельзя.
+                if isinstance(parsed, list) and len(parsed) == 1:
+                    parsed = parsed[0]
+                if isinstance(parsed, dict) and _clean_text(parsed.get("headline")):
+                    data = parsed
                     break
-                raise ValueError("Vacancy response is not a JSON object")
+                raise ValueError("Expected one vacancy with a headline")
             except (ValueError, json.JSONDecodeError) as exc:
                 last_exc = exc
                 logger.warning("rewrite_vacancy JSON attempt %d failed: %s", attempt, exc)

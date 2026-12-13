@@ -25,6 +25,7 @@ CORE_TOOLS: set[str] = {
     "add_note",
     "list_notes",
     "find_records",
+    "recall_deeds",
     "draft_message",
 }
 
@@ -81,34 +82,45 @@ DOMAIN_TOOLS: dict[str, set[str]] = {
     },
 }
 
-OWNER_ONLY_TOOLS: set[str] = set(DOMAIN_TOOLS["vacancy_channel"])
+OWNER_ONLY_TOOLS: set[str] = DOMAIN_TOOLS["vacancy_channel"] | {
+    "telegram_account", "set_gcloud_info", "set_ai_balance", "gcloud_billing", "ai_tokens", "ai_status",
+}
 
 _DOMAIN_HINTS: dict[str, tuple[str, ...]] = {
     "finance": (
+        "хватит ли", "сколько ушло", "как сэкономить", "потерял", "заработ", "снятие", "денег",
+        "такси", "деньг", "трач", "выручк", "стоило", "сэконом", "покупк", "снял", "заплат", "taksi", "pul", "mablag", "tushum", "chiqim", "kirim", "so'm", "харажат", "даромад",
         "трат", "расход", "доход", "потрат", "баланс", "карт", "налич", "лимит", "бюджет", "платёж", "платеж",
         "регуляр", "подписк", "чек", "выписк", "сум", "доллар", "курс", "зарплат", "оплат", "перевод", "счёт", "счет",
         "кассов", "анализ", "отчёт", "отчет", "статист", "прогноз", "утечк", "экономи", "кэш", "банк", "payme", "click", "uzum", "humo",
         "xarajat", "daromad", "balans", "karta", "naqd", "to'lov", "tolov", "oylik", "sarfl", "hisob", "valyuta", "budget", "expense", "income",
     ),
     "debts": (
-        "долг", "должен", "должн", "займ", "занял", "одолж", "кредит", "рассроч", "погас", "вернул", "вернёт", "вернет",
+        "взаймы", "отдать", "задолж", "қарз",
+        "взял у ", "долг", "должен", "должн", "займ", "занял", "одолж", "кредит", "рассроч", "погас", "вернул", "вернёт", "вернет",
         "uzum", "tez", "nasiya", "qarz", "kredit", "muddatli", "debt", "loan", "owe",
     ),
     "nutrition": (
-        "ккал", "калор", "кбжу", "белк", "жир", "углевод", "еда", "поесть", "съел", "сьел", "завтрак", "обед", "ужин",
+        "я съел", "я поел", "что ел", "овқат", "калория",
+        "съесть", "кушал", "протеин", "плов", "йогурт", "yedi", "yegan",
+        "я ел", "я ем", "ккал", "калор", "кбжу", "белк", "жир", "углевод", "еда", "поесть", "съел", "сьел", "завтрак", "обед", "ужин",
         "перекус", "вес", "взвесил", "похуде", "набрать", "диета", "питан", "дневник", "блюд", "меню", "рацион",
         "ovqat", "kkal", "kalor", "nonushta", "tushlik", "kechki", "vazn", "oziqlan", "food", "calorie", "weight", "eat",
     ),
     "tasks_plan": (
+        "esga sol", "каждое утро", "каждый вечер", "по будням",
+        "эслат", "учрашув", "uchrashuv",
         "задач", "дел", "напомн", "будн", "ежеднев", "каждый день", "план", "распис", "календар", "встреч", "созвон",
         "удали", "убери", "сотри", "перенеси", "сделал", "готово", "выполн", "заметк", "запомн", "место", "гео", "когда буду",
         "vazifa", "eslat", "reja", "o'chir", "ochir", "bajar", "qildim", "taqvim", "task", "remind", "plan", "calendar", "delete",
     ),
     "goals_habits": (
+        "сбросить", "вес", "вешу", "сэконом",
         "цел", "накоп", "привычк", "челлендж", "зал", "спорт", "бег", "пробеж", "книг", "урок", "видео", "youtube", "youtu.be",
         "плейлист", "прогресс", "успеваю", "maqsad", "odat", "dars", "goal", "habit", "streak",
     ),
     "wake_prayer": (
+        "uyg'on", "уйғот", "намоз",
         "будильник", "разбуд", "буди", "подъём", "подъем", "проснул", "встал", "фаджр", "бомдод", "такбир", "намаз",
         "аср", "зухр", "магриб", "иша", "пешин", "шом", "хуфтон", "мечет", "коран", "аят", "сура", "позвони", "набери",
         "uyg'ot", "uygot", "namoz", "masjid", "quron", "oyat", "qo'ng'iroq", "qongiroq", "prayer", "fajr", "alarm", "call",
@@ -119,6 +131,7 @@ _DOMAIN_HINTS: dict[str, tuple[str, ...]] = {
         "стать", "сайт", "ссылк", "qidir", "ob-havo", "maslahat", "solishtir", "search", "weather", "compare", "research", "url",
     ),
     "home_phone": (
+        "qayerdaman",
         "свет", "ламп", "телик", "тв", "телевиз", "кондиц", "умный дом", "устройств", "экран", "телефон", "где я",
         "пульс", "шаги", "сон", "часы", "watch", "chiroq", "konditsioner", "smart home", "tv", "light",
     ),
@@ -131,7 +144,8 @@ _DOMAIN_HINTS: dict[str, tuple[str, ...]] = {
         "улучш", "переведи текст на", "отредактир", "дизайн", "rasm", "chiz", "generate image", "draw", "edit photo",
     ),
     "system_cloud": (
-        "cloud", "gcp", "google cloud", "биллинг", "бонус", "кредит", "300", "30$", "токен", "верси", "модел", "настройк",
+        "телеграм", "за облако", "за ии", "остаток кредита", "google bulut",
+        "cloud", "gcp", "google cloud", "биллинг", "бонус", "$300", "300$", "30$", "токен", "верси", "модел", "настройк",
         "сколько стои", "баланс ии", "gemini", "vertex", "аккаунт", "telegram", "sozlama", "billing", "quota", "status",
     ),
 }
@@ -162,14 +176,22 @@ def _recent_tool_names(history: list[dict[str, Any]] | None, lookback: int = 8) 
     return names
 
 
+_APOSTROPHES = str.maketrans({c: "'" for c in "‘’ʻʼ" + chr(96)})
+
+
+def normalize(text: str) -> str:
+    return (text or "").casefold().translate(_APOSTROPHES)
+
+
 def detect_domains(
     text: str,
     *,
     has_photo: bool = False,
     has_doc: bool = False,
     is_owner: bool = False,
+    fallback: bool = True,
 ) -> set[str]:
-    low = (text or "").lower()
+    low = normalize(text)
     domains: set[str] = set()
     for dom, hints in _DOMAIN_HINTS.items():
         if dom == "vacancy_channel" and not is_owner:
@@ -184,10 +206,57 @@ def detect_domains(
         domains.update({"media_gen", "finance", "nutrition", "goals_habits"})
     if has_doc:
         domains.update({"finance", "tasks_plan", "research_web"})
-    # Если не сработал ни один узкий домен — даём широкий базовый набор (всё равно < 50% от всех инструментов)
-    if not domains:
+    # Стартовый набор для реплик без явной темы.
+    if fallback and not domains:
         domains.update({"finance", "tasks_plan", "research_web", "goals_habits"})
     return domains
+
+
+def _previous_domains(history: list[dict[str, Any]], is_owner: bool) -> set[str]:
+    """Предыдущая просьба, включая ответ после ask_user без вызова поиска."""
+    turn = []
+    words = ""
+    for msg in reversed(history[-12:]):
+        turn.append(msg)
+        if msg.get("role") == "user":
+            words = " ".join(str(p.get("text") or "") for p in msg.get("parts", []) if isinstance(p, dict))
+            if words.strip():
+                break
+    names = _recent_tool_names(turn, len(turn)) - CORE_TOOLS
+    domains = {d for d, tools in DOMAIN_TOOLS.items() if tools & names}
+    for msg in turn:
+        for part in msg.get("parts") or []:
+            if isinstance(part, dict):
+                call = part.get("functionCall") or {}
+                if call.get("name") == "hand_off":
+                    module = (call.get("args") or {}).get("module")
+                    domains.update({"food": {"nutrition"}, "finance": {"finance"}}.get(module, set()))
+    return domains or detect_domains(words[:400], is_owner=is_owner, fallback=False)
+
+
+def discovery_tool(is_owner: bool) -> dict[str, Any]:
+    domains = [d for d in DOMAIN_TOOLS if is_owner or d != "vacancy_channel"]
+    return {
+        "name": "load_tools",
+        "description": "Если нужной функции нет в списке, подключи разделы и продолжи запрос. Подключение ничего не выполняет.",
+        "parameters": {"type": "OBJECT", "properties": {
+            "domains": {"type": "ARRAY", "items": {"type": "STRING", "enum": domains}},
+        }, "required": ["domains"]},
+    }
+
+
+def expand_tools(decls: list[dict[str, Any]], requested: Any, all_decls: list[dict[str, Any]],
+                 *, is_owner: bool) -> dict[str, Any]:
+    """Расширить текущий запрос, не меняя глобальный реестр и права пользователя."""
+    if not isinstance(requested, list):
+        return {"error": "Нужен список разделов"}
+    names = {name for d in requested if isinstance(d, str) for name in DOMAIN_TOOLS.get(d, ())}
+    if not is_owner:
+        names -= OWNER_ONLY_TOOLS
+    names -= {d["name"] for d in decls}
+    added = [d for d in all_decls if d["name"] in names]
+    decls.extend(added)
+    return {"added": [d["name"] for d in added], "hint": "Используй доступные функции. Не повторяй уже выполненное."}
 
 
 def select_tools(
@@ -200,7 +269,16 @@ def select_tools(
     is_owner: bool = False,
 ) -> list[dict[str, Any]]:
     """Отфильтровать декларации инструментов под текущий запрос + недавний контекст диалога."""
-    domains = detect_domains(text, has_photo=has_photo, has_doc=has_doc, is_owner=is_owner)
+    domains = detect_domains(text, has_photo=has_photo, has_doc=has_doc, is_owner=is_owner, fallback=False)
+    # «удали вторую» после списка еды требует delete_calorie_logs, одного list_* мало.
+    if history and len(text or "") <= 120 and (not domains or re.search(
+        r"\b(?:а |тогда|нет\b|да\b|это|её|его|их\b|там\b|ещ[её]|друг|перв|втор|трет|последн|"
+        r"удали|убери|исправ|поменяй|перенеси|повтори|сделай|давай|наоборот|o'chir|ochir|"
+        r"birinchi|ikkinchi|uchinchi|oxirgi|uni\b|yana|ha\b|yo'q|o'zgartir|ertaga|kecha)", normalize(text)
+    )):
+        domains.update(_previous_domains(history, is_owner))
+    if not domains:
+        domains = detect_domains(text, is_owner=is_owner)
     allowed: set[str] = set(CORE_TOOLS)
     for dom in domains:
         allowed.update(DOMAIN_TOOLS.get(dom, ()))
@@ -209,7 +287,7 @@ def select_tools(
     if not is_owner:
         allowed -= OWNER_ONLY_TOOLS
     selected = [d for d in all_decls if d.get("name") in allowed]
-    return selected or all_decls
+    return selected
 
 
 def choose_tier(
@@ -221,13 +299,15 @@ def choose_tier(
     """Выбрать уровень модели и бюджет размышлений → ('pro' | 'smart', thinking_budget).
     Pro подключается на сложные аналитические/стратегические/файловые запросы (только пока есть бонус $300)."""
     clean = (text or "").strip()
-    low = clean.lower()
-    if has_doc or has_multi_photo:
+    low = normalize(clean)
+    if has_doc or has_multi_photo or "[файл:" in low:
         return "pro", 1536
     if len(clean) >= 150 or clean.count("?") >= 2:
         return "pro", 1536
     if any(hint in low for hint in _PRO_HINTS):
         return "pro", 1536
+    if re.search(r"\b(затем|потом|после этого|а также|кейин|keyin|so'ng|then)\b", low):
+        return "smart", 1024
     return "smart", 256
 
 

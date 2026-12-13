@@ -91,24 +91,12 @@ async def route_text(
     if await wake_h.handle_awake_text(message, profile, text):
         await safe_delete(message)
         return True
-    if cache.get(profile.telegram_id, ("agent_ask",)):
-        # Джарвис ждёт ответ на свой вопрос — любой текст («вторую», «25000», «да, долг») идёт ему
-        if await agent.handle_command(message, state, profile, text, voice=voice):
-            return True
-    if lessons.find_links(text):
-        # 30.09: ссылка на видео/плейлист YouTube — только агент (save_video: запомнит и спросит «цель или задача?»);
-        # цифры из ссылки не должны уходить в разбор трат/еды
-        if await agent.handle_command(message, state, profile, text, voice=voice):
-            return True
-    if _URL_RE.search(text) and not (vac.looks_like_vacancy(text) and access.is_owner(profile.telegram_id)):
-        # Обычные веб-ссылки идут сразу агенту (fetch_url прочтёт страницу)
-        if await agent.handle_command(message, state, profile, text, voice=voice):
-            return True
-    # 07.10: раздел вакансий — только у владельца; у остальных текст про вакансию — обычный текст
+    # Только одна попытка на реплику. Сбой агента не превращает вопрос или ссылку в запись расходов.
+    if cache.get(profile.telegram_id, ("agent_ask",)) or lessons.find_links(text):
+        return await agent.handle_command(message, state, profile, text, voice=voice)
     owner_vacancy = vac.looks_like_vacancy(text) and access.is_owner(profile.telegram_id)
-    if agent.looks_like_command(text) and not owner_vacancy:
-        if await agent.handle_command(message, state, profile, text, voice=voice):
-            return True
+    if not owner_vacancy and (_URL_RE.search(text) or agent.looks_like_command(text)):
+        return await agent.handle_command(message, state, profile, text, voice=voice)
     if owner_vacancy:
         await vacancy_h.process_vacancy(message, state, profile, text)
         return True
@@ -143,19 +131,25 @@ async def handle_photo_message(message: Message, state: FSMContext, profile: Pro
         logger.exception("photo download failed")
         await nutrition_h.handle_photo(message, state, profile)
         return
-    intent = await services.photo_intent(profile.telegram_id)
-    to_agent = bool(intent) or bool(caption and not nutri.looks_like_food(caption))
+    try:
+        intent = await services.photo_intent(profile.telegram_id)
+    except Exception:
+        logger.warning("photo intent unavailable")
+        intent = None
+    to_agent = bool(intent) or bool(caption and (agent.looks_like_command(caption) or not nutri.looks_like_food(caption)))
     if not to_agent and not caption:
         try:
             to_agent = await ai.classify_photo(photo[0], photo[1]) == "other"
         except Exception:
             logger.warning("photo classify failed", exc_info=True)
+            to_agent = True
     if to_agent:
         text = "(прислал фото)" + (f" {caption}" if caption else "")
         if intent:
             text += f"\n[договорённость о фото: {intent}]"
-        if await agent.handle_command(message, state, profile, text, photo=photo):
-            return
+        if not await agent.handle_command(message, state, profile, text, photo=photo):
+            await _not_understood(message, profile)
+        return
     await nutrition_h.handle_photo(message, state, profile, photo=photo)
 
 

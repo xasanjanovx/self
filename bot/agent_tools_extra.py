@@ -142,7 +142,7 @@ async def memory_prompt(uid: int) -> str:
     try:
         mem = await services.user_memory(uid)
     except Exception:
-        return ""
+        mem = {}
     facts = parse_facts(mem.get("facts") or "")
     recent = [line for line in str(mem.get("recent") or "").splitlines() if line.strip()]
     parts = []

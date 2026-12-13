@@ -637,16 +637,18 @@ async def snapshot_lines(ctx_profile: Any) -> list[str]:
     today = ctx_profile.today
     parts: list[str] = []
 
-    async def safe(coro, default):  # noqa: ANN001
+    async def safe(coro, default, label=""):  # noqa: ANN001
         try:
             return await coro
         except Exception:
             logger.debug("snapshot part failed", exc_info=True)
+            if label:
+                parts.append(f"Временно недоступны {label}. Перепроверь через list_* по необходимости.")
             return default
 
     # всё сразу, а не по очереди (каждое — поход в Supabase, если кэш остыл)
     notes, tasks, goals, logs, entries, deadlines = await asyncio.gather(
-        services.notes(uid), services.tasks(uid), services.goals(uid),
+        safe(services.notes(uid), [], "заметки"), safe(services.tasks(uid), [], "задачи"), safe(services.goals(uid), [], "цели"),
         safe(services.calorie_logs(ctx_profile, 30), None), safe(services.finance_entries(uid), None), safe(services.debt_due_rows(uid), []))
     if notes:
         parts.append("Заметки (id · текст): " + "; ".join(f"[{r.get('id')}] {str(r.get('text') or '')[:80]}" for r in notes[:20]))

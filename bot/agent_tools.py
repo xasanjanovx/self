@@ -1094,36 +1094,54 @@ async def snapshot(profile: Profile) -> str:
     """Короткий срез данных для системного промпта: балансы, сегодня, лимиты, регулярные, напоминания, питание, последние операции с id."""
     uid = profile.telegram_id
     # всё сразу: по очереди это десяток походов в Supabase (до 5 с на холодную)
-    snap, limits, recurring, rems, plan, today_logs, extra_lines = await asyncio.gather(
-        services.finance_snapshot(profile), services.budgets(uid), services.recurring(uid), services.reminders(uid),
-        services.nutrition_profile(uid), services.today_calorie_logs(profile), _assistant_lines(profile),
+    parts: list[str] = []
+
+    unavailable: set[str] = set()
+
+    async def section(label: str, coro: Any) -> Any:
+        try:
+            return await coro
+        except Exception as exc:
+            logger.warning("snapshot section unavailable: %s (%s)", label, type(exc).__name__)
+            unavailable.add(label)
+            parts.append(f"Нет доступа к разделу «{label}». Если нужен, перепроверь инструментом.")
+            return None
+
+    snap, limits, recurring, rems, plan, today_logs, extra_lines, deadlines = await asyncio.gather(
+        section("финансы", services.finance_snapshot(profile)), section("лимиты", services.budgets(uid)),
+        section("платежи", services.recurring(uid)), section("напоминания", services.reminders(uid)),
+        section("план питания", services.nutrition_profile(uid)), section("дневник еды", services.today_calorie_logs(profile)),
+        section("дела", agent_tools_assistant.snapshot_lines(profile)), section("сроки долгов", services.debt_deadlines(uid)),
     )
     m = fin.fmt_money
-    parts = [
-        f"Балансы: карта {m(snap.balances['card'])}, наличные {m(snap.balances['cash'])}, мне должны {m(snap.balances['lent'])}, я должен {m(snap.balances['debt'])}.",
-        f"Сегодня: расход {m(snap.today_expense)}, доход {m(snap.today_income)}. Этот месяц: расход {m(snap.month.expense if snap.month else 0)}, доход {m(snap.month.income if snap.month else 0)}.",
-    ]
-    book = fin.debt_book(snap.entries, snap.settings, await services.debt_deadlines(uid))
-    debt_lines = agent_tools_debts.snapshot_lines(book, profile.today)
-    if debt_lines:
-        parts.extend(debt_lines)
-        debt_rows = [r for r in snap.entries if (tr := fin.transfer_from_note(r.get("note"))) and ("lent" in tr or "debt" in tr)][:15]
-        parts.append("Долговые операции (id, дата, сумма, счёт→счёт, имя): " + "; ".join(
-            f"[{r.get('id')}] {str(r.get('entry_date') or '')[:10]} {m(float(r.get('amount') or 0))} {'→'.join(fin.transfer_from_note(r.get('note')))} «{fin.clean_note(r.get('note')) or ''}»" for r in debt_rows))
+    if snap is not None:
+        parts.extend([
+            f"Балансы: карта {m(snap.balances['card'])}, наличные {m(snap.balances['cash'])}, мне должны {m(snap.balances['lent'])}, я должен {m(snap.balances['debt'])}.",
+            f"Сегодня: расход {m(snap.today_expense)}, доход {m(snap.today_income)}. Этот месяц: расход {m(snap.month.expense if snap.month else 0)}, доход {m(snap.month.income if snap.month else 0)}.",
+        ])
+    if snap is not None and deadlines is not None:
+        book = fin.debt_book(snap.entries, snap.settings, deadlines)
+        debt_lines = agent_tools_debts.snapshot_lines(book, profile.today)
+        if debt_lines:
+            parts.extend(debt_lines)
+            debt_rows = [r for r in snap.entries if (tr := fin.transfer_from_note(r.get("note"))) and ("lent" in tr or "debt" in tr)][:15]
+            parts.append("Долговые операции (id, дата, сумма, счёт→счёт, имя): " + "; ".join(
+                f"[{r.get('id')}] {str(r.get('entry_date') or '')[:10]} {m(float(r.get('amount') or 0))} {'→'.join(fin.transfer_from_note(r.get('note')))} «{fin.clean_note(r.get('note')) or ''}»" for r in debt_rows))
     if limits:
         parts.append("Лимиты/мес: " + ", ".join(f"{k}={m(v)}" for k, v in limits.items()))
     if recurring:
         parts.append("Регулярные: " + "; ".join(f"[{r.get('id')}] {r.get('title')} {m(float(r.get('amount') or 0))} {r.get('day_of_month')}-го{'' if r.get('enabled', True) else ' (пауза)'}" for r in recurring[:12]))
     if rems:
         parts.append("Напоминания: " + "; ".join(f"[{r.get('id')}] {rem.title(r)}" for r in rems[:12]))
-    tot = nutri.totals(today_logs)
-    if plan and plan.get("daily_calories"):
-        parts.append(f"План КБЖУ: {plan.get('daily_calories')} ккал, Б{plan.get('protein')}/Ж{plan.get('fat')}/У{plan.get('carbs')} ({plan.get('title')}). Съедено сегодня: {int(tot['calories'])} ккал, Б{int(tot['protein'])}/Ж{int(tot['fat'])}/У{int(tot['carbs'])}.")
-    else:
-        parts.append(f"План КБЖУ не задан. Съедено сегодня: {int(tot['calories'])} ккал.")
+    if today_logs is not None:
+        tot = nutri.totals(today_logs)
+        if plan and plan.get("daily_calories"):
+            parts.append(f"План КБЖУ: {plan.get('daily_calories')} ккал, Б{plan.get('protein')}/Ж{plan.get('fat')}/У{plan.get('carbs')} ({plan.get('title')}). Съедено сегодня: {int(tot['calories'])} ккал, Б{int(tot['protein'])}/Ж{int(tot['fat'])}/У{int(tot['carbs'])}.")
+        elif "план питания" not in unavailable:
+            parts.append(f"План КБЖУ не задан. Съедено сегодня: {int(tot['calories'])} ккал.")
     if today_logs:
         parts.append("Еда сегодня: " + "; ".join(f"[{r.get('id')}] {str(r.get('meal_desc') or '')[:40]} {int(float(r.get('calories') or 0))}ккал" for r in today_logs[:10]))
-    recent = snap.entries[:12]
+    recent = snap.entries[:12] if snap is not None else []
     if recent:
         lines = []
         for r in recent:
@@ -1131,16 +1149,8 @@ async def snapshot(profile: Profile) -> str:
             what = f"{v['from']}→{v['to']}" if v["kind"] == "transfer" else f"{'+' if v['kind'] == 'income' else '−'}{v.get('category')}"
             lines.append(f"[{v['id']}] {v['date']} {m(v['amount'])} {what}{(' «' + v['note'] + '»') if v.get('note') else ''}")
         parts.append("Последние операции (id, дата, сумма, категория): " + "; ".join(lines))
-    parts.extend(extra_lines)
+    parts.extend(extra_lines or [])
     return "\n".join(parts)
-
-
-async def _assistant_lines(profile: Profile) -> list[str]:
-    try:
-        return await agent_tools_assistant.snapshot_lines(profile)
-    except Exception:
-        logger.debug("assistant snapshot failed", exc_info=True)
-        return []
 
 
 from . import agent_tools_assistant  # noqa: E402  — регистрирует инструменты заметок/задач/целей/сроков

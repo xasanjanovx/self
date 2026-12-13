@@ -365,7 +365,11 @@ async def handle_text(
     if reroute:
         from .agent import handle_command, looks_like_command
 
-        if looks_like_command(raw_text) and await handle_command(message, state, profile, raw_text):
+        if looks_like_command(raw_text):
+            if not await handle_command(message, state, profile, raw_text):
+                from .inbox import _not_understood
+
+                await _not_understood(message, profile)
             return
     if reroute and (fin.looks_like_finance(raw_text) or (vac.looks_like_vacancy(raw_text) and access.is_owner(profile.telegram_id))):
         from .inbox import route_text  # локальный импорт: избегаем цикла
