@@ -234,6 +234,75 @@ async def _background_card(ctx: ToolContext, kind: str, query: str, custom: str,
             logger.warning("research: причина не ушла в чат", exc_info=True)
 
 
+_DEEP_RE = re.compile(
+    r"(?:сравни|лучш|выбрат|выбор|против|\bvs\b|конкурент|рынок|цен[аыу]|купить|обзор|бизнес|стратег|плюсы\s+и\s+минусы|"
+    r"solishtir|taqqosla|bozor|narx|compare|versus|best\s+)",
+    re.IGNORECASE,
+)
+
+
+def is_deep_query(kind: str, query: str) -> bool:
+    """Сложный сравнительный/рыночный запрос → мульти-поиск (глобально + Узбекистан) + Pro-синтез."""
+    return kind in {"topic", "company"} and bool(_DEEP_RE.search(query or ""))
+
+
+async def _deep_multi_research(system: str, ask: str, query: str, language: str, year: int) -> tuple[str, list[tuple[str, str]]]:
+    """Два параллельных поиска (общий + рынок/цены в Узбекистане) → единый аналитический синтез на Pro-модели."""
+    from .ai import pro_model
+
+    local_sys = (
+        f"Найди актуальные данные по Узбекистану и Ташкенту ({year} год): реальные цены в сумах/USD, наличие, отзывы, "
+        f"местные альтернативы и нюансы. Отвечай коротко по фактам на языке: {language}."
+    )
+    local_ask = f"{query} — цены, отзывы, наличие и альтернативы в Узбекистане и Ташкенте ({year})"
+    r1, r2 = await asyncio.gather(
+        ai.research(system, ask),
+        ai.research(local_sys, local_ask),
+        return_exceptions=True,
+    )
+    if isinstance(r1, Exception) and isinstance(r2, Exception):
+        raise r1
+    text1, src1 = ("", []) if isinstance(r1, Exception) else r1
+    text2, src2 = ("", []) if isinstance(r2, Exception) else r2
+
+    # Объединяем уникальные источники
+    seen_urls: set[str] = set()
+    sources: list[tuple[str, str]] = []
+    for title, url in list(src1) + list(src2):
+        if url and url not in seen_urls:
+            seen_urls.add(url)
+            sources.append((title, url))
+
+    if not text2.strip() or not text1.strip():
+        return (text1 or text2), sources[:8]
+
+    synth_prompt = (
+        f"Ты — старший аналитик-исследователь. Объедини два отчёта поиска (глобальный и локальный по Узбекистану) в ОДНУ чёткую, "
+        f"структурированную карточку на языке: {language}. Ничего не выдумывай — опирайся только на найденные факты.\n"
+        "Формат: ПЕРВАЯ СТРОКА строго «КРАТКО: …» (до 20 слов — главный вывод). Далее пустая строка и разделы с заголовками **жирным** и пунктами «• »:\n"
+        "• 🎯 Главный вывод и рекомендация\n"
+        "• ⚖️ Сравнение и плюсы/минусы\n"
+        "• 🇺🇿 Цены и реалии в Узбекистане (если найдены)\n"
+        "• ⚠️ На что обратить внимание\n\n"
+        f"ЗАПРОС: {query}\n\n"
+        f"--- ОТЧЁТ 1 (ОБЩИЙ) ---\n{text1[:4500]}\n\n"
+        f"--- ОТЧЁТ 2 (УЗБЕКИСТАН/ТАШКЕНТ) ---\n{text2[:3500]}"
+    )
+    try:
+        merged = await ai.generate(
+            [{"text": synth_prompt}],
+            model=pro_model(),
+            temperature=0.2,
+            thinking_budget=512,
+            max_tokens=2200,
+        )
+        if merged and len(merged.strip()) >= 80:
+            return merged.strip(), sources[:8]
+    except Exception:
+        logger.debug("deep research Pro synthesis failed — returning primary", exc_info=True)
+    return text1, sources[:8]
+
+
 async def _build(ctx: ToolContext, kind: str, query: str, custom: str, language: str) -> dict[str, Any]:
     context = session_memory.block(ctx.uid, n=2, head=False)
     system = COMMON.format(language=language, year=ctx.profile.now.year) + "\n" + PROMPTS[kind]
@@ -241,7 +310,10 @@ async def _build(ctx: ToolContext, kind: str, query: str, custom: str, language:
         system += f"\nФОРМАТ ЗАДАЛ ОН САМ — следуй ему вместо разделов выше (первая строка «КРАТКО:» остаётся): «{custom}»."
     ask = f"{KINDS[kind].capitalize()}: {query}" + (f"\n\nКонтекст разговора (если запрос неполный — предмет оттуда):\n{context}" if context else "")
     try:
-        text, sources = await ai.research(system, ask)
+        if is_deep_query(kind, query) and not custom:
+            text, sources = await _deep_multi_research(system, ask, query, language, ctx.profile.now.year)
+        else:
+            text, sources = await ai.research(system, ask)
     except Exception as exc:
         logger.warning("research failed", exc_info=True)
         return {"error": f"поиск не удался: {str(exc)[:120]}"}

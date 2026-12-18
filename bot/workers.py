@@ -139,12 +139,31 @@ async def send_morning(bot: Bot, profile, us: dict | None = None, *, late_ok: bo
             p = await services.persona(telegram_id)
             from . import voice_brief
 
-            # «Утро голосом» — Джарвис рассказывает сам; не вышло — Rich-сводка
-            if text and not (p.morning_voice and await voice_brief.send(bot, profile, p, text)):
-                await screen_mod.send_rich_note(
-                    bot, telegram_id, rich_post.brief_to_rich_html(text),
-                    fallback_text=text, ttl=10 * 3600,
-                )
+            # «Утро голосом» — Джарвис рассказывает сам; не вышло — для владельца Pro Шеф-бриф, остальным Rich-сводка
+            voice_sent = bool(text and p.morning_voice and await voice_brief.send(bot, profile, p, text))
+            if not voice_sent:
+                if access.is_owner(telegram_id):
+                    try:
+                        from . import chief_brief
+                        from .handlers.jarvis import _brief_kb
+
+                        rich_html, plain = await chief_brief.build_chief_brief(profile, include_tg=True)
+                        await screen_mod.send_rich_note(
+                            bot, telegram_id, rich_html, _brief_kb(profile.lang, is_owner=True),
+                            fallback_text=plain or (text or ""), ttl=10 * 3600,
+                        )
+                    except Exception:
+                        logger.warning("owner chief_brief failed in send_morning — fallback", exc_info=True)
+                        if text:
+                            await screen_mod.send_rich_note(
+                                bot, telegram_id, rich_post.brief_to_rich_html(text),
+                                fallback_text=text, ttl=10 * 3600,
+                            )
+                elif text:
+                    await screen_mod.send_rich_note(
+                        bot, telegram_id, rich_post.brief_to_rich_html(text),
+                        fallback_text=text, ttl=10 * 3600,
+                    )
         except TelegramForbiddenError:
             logger.info("morning brief skipped: user %s blocked the bot", telegram_id)  # не ошибка — он заблокировал бота
         except Exception:

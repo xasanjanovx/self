@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from aiogram import Router
 
-from . import agent, analytics, assistant, bank, channel, cloud, companion, daily, plan, finance, finance_extra, inbox, members, membership, menu, nutrition, screentime, settings, vacancy, vacancy_feed, vacancy_settings, wake
+from . import agent, analytics, assistant, bank, channel, cloud, companion, daily, plan, finance, finance_extra, inbox, jarvis, members, membership, menu, nutrition, screentime, settings, vacancy, vacancy_feed, vacancy_settings, wake
 
 
 def build_router() -> Router:
@@ -12,6 +12,7 @@ def build_router() -> Router:
     root.include_router(companion.router)
     root.include_router(menu.router)
     root.include_router(cloud.router)  # /cloud — баланс Google Cloud ($300 бонус + $30 депозит, только владелец)
+    root.include_router(jarvis.router)  # /brief, /inbox — Шеф-бриф (Pro) и Telegram-секретарь
     root.include_router(nutrition.router)
     root.include_router(finance.router)
     root.include_router(finance_extra.router)

@@ -23,12 +23,13 @@ from typing import Any, Awaitable, Callable
 
 from aiogram import F, Router
 from aiogram.fsm.context import FSMContext
-from aiogram.types import CallbackQuery, InlineKeyboardMarkup, Message
+from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup, Message
 
 from .. import access
 from .. import agent_memory
 from .. import agent_tools as tools
 from .. import i18n
+from .. import jarvis_memory
 from .. import rich_post
 from .. import tool_router
 from ..about import ABOUT_SELF
@@ -41,7 +42,7 @@ from .. import emoji as pe
 from .. import screen as screen_mod
 from .. import undo
 from ..context import ai, settings
-from ..keyboards import _btn, t
+from ..keyboards import _btn, pbtn, t
 from ..profile import Profile
 from .common import answer_now, get_profile, safe_delete, safe_edit, show_panel, show_progress, show_rich_panel
 
@@ -486,7 +487,7 @@ async def run_agent(
         return await _run_agent(
             profile, text, history, snapshot=snapshot, memory=memory, step_fn=step_fn, run_tool=run_tool,
             max_steps=max_steps, images=all_images, document=document, reply_lang=reply_lang,
-            decls=decls, system_extra=system_extra, is_owner=is_owner, thinking_budget=dyn_budget,
+            decls=decls, system_extra=system_extra, is_owner=is_owner, thinking_budget=dyn_budget, tier=tier,
         )
     finally:
         if free_tok is not None:
@@ -523,6 +524,7 @@ async def _run_agent(
     system_extra: str,
     is_owner: bool = False,
     thinking_budget: int | None = None,
+    tier: str = "smart",
 ) -> AgentResult:
     import base64
 
@@ -556,7 +558,8 @@ async def _run_agent(
     if dynamic and read_only_request(text):
         allowed = {"calculate", "ask_user", "find_records", "get_finance_stats", "get_nutrition_summary",
                    "list_tasks", "list_reminders", "list_notes", "list_finance_entries", "list_budgets",
-                   "list_debts", "list_goals", "get_wake", "prayer_times", "prayer_times_city", "my_habits"}
+                   "list_debts", "list_goals", "get_wake", "prayer_times", "prayer_times_city", "my_habits",
+                   "tg_unread_triage", "tg_chat_brief", "chief_brief"}
         decls = [d for d in decls if d["name"] in allowed]
         system += "\nЭтот запрос только для чтения. Ничего не сохраняй и не отправляй, не подключай другие инструменты."
     budget = thinking_budget if thinking_budget is not None else settings.agent_thinking_budget
@@ -564,8 +567,18 @@ async def _run_agent(
     # ядро systemInstruction + отсортированные инструменты остаются стабильными для Gemini Implicit Cache
     turn = len(history)
     dom_rules = tool_router.domain_rules(active_domains) if dynamic else ""
+    if dynamic and tier == "pro":
+        pro_check = (
+            "САМОПРОВЕРКА (Pro): перед финальным ответом убедись, что закрыл все подпункты запроса, "
+            "все суммы взяты из инструментов/calculate, ни одного выдуманного факта."
+        )
+        dom_rules = f"{dom_rules}\n{pro_check}" if dom_rules else pro_check
     rules_prefix = f"[ПРАВИЛА РАЗДЕЛОВ]\n{dom_rules}\n[/ПРАВИЛА]\n\n" if dom_rules else ""
-    context = {"text": f"{rules_prefix}[КОНТЕКСТ — не его слова]\n{context_block(profile, snapshot, memory)}\n[/КОНТЕКСТ]\n\nЕго реплика:"}
+    prefetch_note = ""
+    if dynamic and (active_domains & {"finance", "debts"}):
+        prefetch_note = await _prefetch_cashflow_hint(profile)
+    ctx_body = context_block(profile, snapshot, memory) + (f"\n\n{prefetch_note}" if prefetch_note else "")
+    context = {"text": f"{rules_prefix}[КОНТЕКСТ — не его слова]\n{ctx_body}\n[/КОНТЕКСТ]\n\nЕго реплика:"}
 
     def with_context(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
         out = list(items)
@@ -621,7 +634,11 @@ async def _run_agent(
                 logger.info("agent tool %s", name)
                 ran_tool = True
                 result = await run_tool(name, args, ctx)
-                changing = _changes_state(name) or (name == "telegram_account" and args.get("action") != "read")
+                changing = (
+                    _changes_state(name)
+                    or (name == "telegram_account" and args.get("action") != "read")
+                    or (name == "manage_open_loops" and args.get("action") != "list")
+                )
                 if changing and not result.get("error") and result.get("ok") is not False:
                     completed[key] = result
             response = {"name": name, "response": result}
@@ -678,13 +695,89 @@ def numbers_match(reply: str, source: str) -> bool:
     return nums(reply) <= nums(source)
 
 
+# ------------------------------------------------------------------ smart context & action chips
+async def _prefetch_cashflow_hint(profile: Profile) -> str:
+    """Компактная 1-строчная подсказка о кассовом разрыве при обсуждении финансов/долгов (не тормозит, безопасно при ошибках)."""
+    import asyncio
+    from .. import proactive
+    from ..context import db
+
+    if not (db.available("finance_entries") and db.available("recurring_payments")):
+        return ""
+    try:
+        snap, deadlines, recurring = await asyncio.wait_for(
+            asyncio.gather(
+                services.finance_snapshot(profile),
+                services.debt_due_rows(profile.telegram_id),
+                services.recurring(profile.telegram_id),
+            ),
+            timeout=1.2,
+        )
+        alert = proactive.cashflow_gap_alert(snap.wallet, deadlines, recurring, profile.today, lang=profile.lang, hour=12)
+        if alert and alert.text:
+            plain = re.sub(r"<[^>]+>", "", alert.text).replace("\n", " ")
+            return f"⚠️ ПРЕДЗАГРУЗКА (радар денег): {plain[:260]}"
+    except Exception:
+        pass
+    return ""
+
+
+def suggest_action_buttons(
+    text: str,
+    ctx: tools.ToolContext,
+    reply_text: str,
+    lang: str,
+    *,
+    is_owner: bool = False,
+) -> list[list[InlineKeyboardButton]]:
+    """Контекстная строка из 1–2 быстрых кнопок под содержательным ответом JES (без визуального шума)."""
+    if ctx.ask or ctx.handoff or ctx.open_screen or not ctx.calls:
+        return []
+    uz = lang == "uz"
+    called = set(ctx.calls)
+    if called & {"record_debt", "list_debts", "set_debt_deadline", "list_debt_deadlines"}:
+        return [[
+            pbtn("📊 " + ("Pul radari" if uz else "Радар денег"), "jarvis:ask:radar"),
+            pbtn("🧠 " + ("Shef-brif" if uz else "Шеф-бриф"), "jarvis:brief"),
+        ]]
+    if called & {"add_finance_entries", "get_finance_stats", "list_finance_entries", "deep_analysis", "set_budget"}:
+        return [[
+            pbtn("📊 " + ("Pul radari" if uz else "Радар денег"), "jarvis:ask:radar"),
+            pbtn("💰 " + ("Qarzlar" if uz else "Долги"), "jarvis:ask:debts"),
+        ]]
+    if is_owner and (called & {"tg_unread_triage", "tg_chat_brief"}):
+        return [[
+            pbtn("📬 " + ("Barcha chatlar" if uz else "Все чаты"), "jarvis:inbox"),
+            pbtn("🧠 " + ("Shef-brif" if uz else "Шеф-бриф"), "jarvis:brief"),
+        ]]
+    if called & {"chief_brief"}:
+        row = [pbtn("📅 " + ("Kun rejasi" if uz else "План дня"), "jarvis:ask:plan")]
+        if is_owner:
+            row.insert(0, pbtn("📬 " + ("Muhim chatlar" if uz else "Важные чаты"), "jarvis:inbox"))
+        return [row]
+    if called & {"day_plan", "list_tasks", "add_task", "manage_open_loops"}:
+        return [[
+            pbtn("🧠 " + ("Shef-brif" if uz else "Шеф-бриф"), "jarvis:brief"),
+            pbtn("📌 " + ("Ochiq ishlar" if uz else "Хвосты"), "jarvis:ask:loops"),
+        ]]
+    return []
+
+
 # ------------------------------------------------------------------ telegram glue
-def _reply_kb(lang: str, *, undo_available: bool, options: list[str] | None = None) -> InlineKeyboardMarkup:
-    rows = []
+def _reply_kb(
+    lang: str,
+    *,
+    undo_available: bool,
+    options: list[str] | None = None,
+    extra_rows: list[list[InlineKeyboardButton]] | None = None,
+) -> InlineKeyboardMarkup:
+    rows: list[list[InlineKeyboardButton]] = []
     for i, opt in enumerate(options or []):
         rows.append([_btn(opt, f"agent:opt:{i}", style="primary")])
     if undo_available:
         rows.append([_btn(t(lang, "cancel"), "agent:undo", icon=pe.id_for("🔄"))])
+    if extra_rows and not options:
+        rows.extend(extra_rows[:1])
     rows.append([_btn(t(lang, "to_menu"), "menu:open", style="primary" if not options else None, icon=pe.ID_HOME)])
     return InlineKeyboardMarkup(inline_keyboard=rows)
 
@@ -756,6 +849,9 @@ async def handle_command(
                                  tools=",".join(ctx.calls), reply=result.text, ok=bool(ctx.calls or ctx.handoff or mutated or result.text))
     if not ephemeral and not ctx.handoff and not ctx.ask:
         await extra.remember_exchange(uid, text, result.text, when=profile.now.strftime("%d.%m %H:%M"))
+        jarvis_memory.schedule_background_extraction(uid, text, result.text)
+    if not ephemeral and jarvis_memory.is_user_correction(text):
+        jarvis_memory.log_miss(uid, "correction", user_text=text, bot_reply=result.text, tools=list(ctx.calls))
 
     if ctx.handoff:
         module, payload = ctx.handoff
@@ -784,6 +880,7 @@ async def handle_command(
         await _open_screen(message, state, profile, ctx.open_screen, notice=reply, undo_available=mutated)
         return True
     await state.clear()
+    action_rows = suggest_action_buttons(text, ctx, result.text, profile.lang, is_owner=access.is_owner(uid))
     if _is_notice(reply, mutated=mutated):
         # короткая реплика («Звоню 📞», «Готово») — отдельным сообщением без кнопок,
         # оно само исчезнет. Экран был занят «⏳ Понял, делаю…» — возвращаем на него главное меню.
@@ -793,11 +890,11 @@ async def handle_command(
         await screen_mod.send_ephemeral(message.bot, message.chat.id, reply, keep_previous=False, ttl=NOTICE_TTL)
     elif rich_post.should_render_rich(result.text):
         rich_html = rich_post.markdown_to_rich_html(result.text)
-        kb = _reply_kb(profile.lang, undo_available=mutated)
+        kb = _reply_kb(profile.lang, undo_available=mutated, extra_rows=action_rows)
         mid = await screen_mod.show_rich_screen(message.bot, message.chat.id, rich_html, kb, fallback_text=reply)
         await state.update_data(panel_message_id=mid)
     else:
-        await show_panel(message, state, reply, _reply_kb(profile.lang, undo_available=mutated))
+        await show_panel(message, state, reply, _reply_kb(profile.lang, undo_available=mutated, extra_rows=action_rows))
     if voice:
         await _send_voice_reply(message, profile, result.text)
     return True
@@ -954,6 +1051,7 @@ async def cb_undo(callback: CallbackQuery, state: FSMContext) -> None:
         logger.exception("undo failed")
         await safe_edit(callback, profile.tr("Не удалось отменить.", "Bekor qilib bo'lmadi."), _reply_kb(profile.lang, undo_available=False))
         return
+    jarvis_memory.log_miss(uid, "undo", note="user clicked undo")
     # агент должен знать, что действие откатили
     history = load_history(uid)
     if history:

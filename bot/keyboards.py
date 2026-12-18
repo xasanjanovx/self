@@ -254,6 +254,10 @@ def main_menu_keyboard(lang: str = "ru", *, undo: bool = False, owner: bool = Fa
     ])
     if owner:
         rows.append([
+            pbtn("🧠 " + ("Shef-brif" if uz else "Шеф-бриф"), "jarvis:brief", style="success"),
+            pbtn("📬 " + ("Muhim chatlar" if uz else "Важные чаты"), "jarvis:inbox", style=P),
+        ])
+        rows.append([
             pbtn("📣 " + ("Vakansiyalar" if uz else "Вакансии"), "menu:vacancy", style=P),
             pbtn("☁️ Google Cloud", "cloud:open", style=P),
         ])

@@ -236,7 +236,9 @@ async def memory_prompt(uid: int, *, query: str = "") -> str:
     parts = []
     if facts:
         parts.append("ПАМЯТЬ О ПОЛЬЗОВАТЕЛЕ (факты, которые он сообщал раньше):\n" + "\n".join(f"• {f}" for f in facts))
-    from . import companion
+    from . import companion, jarvis_memory
+    if loops_block := jarvis_memory.loops_prompt_block(uid):
+        parts.append(loops_block)
     if preferences := companion.prompt(uid):
         parts.append(preferences)
     if current := session_memory.block(uid):
@@ -686,3 +688,103 @@ async def _set_gcloud_info(ctx: ToolContext, a: dict[str, Any]) -> dict[str, Any
     if not changed:
         return {"error": "укажи хотя бы один параметр: credit_left_usd, deposit_left_usd, expires_at, guard_enabled или other_usd"}
     return {"ok": True, "credit": billing.gcp_credit()}
+
+
+# ------------------------------------------------------------------ Jarvis executive tools
+@tool(
+    "tg_unread_triage",
+    "TELEGRAM-СЕКРЕТАРЬ (ТОЛЬКО ЧТЕНИЕ, только владелец): разобрать непрочитанные личные чаты и упоминания в группах "
+    "(каналы и боты исключены), разложить по срочности (urgent/normal/low) и подготовить короткие черновики ответов. "
+    "«Кто мне писал?», «что срочного в телеграме?», «разбери мои чаты». Ничего не отправляет и не помечает прочитанным.",
+    {"limit": P("INTEGER", "сколько чатов проверить (по умолчанию 10, макс. 15)")},
+)
+async def _tg_unread_triage(ctx: ToolContext, a: dict[str, Any]) -> dict[str, Any]:
+    from . import access, tg_secretary
+
+    if not access.is_owner(ctx.uid):
+        return {"error": "доступно только владельцу"}
+    limit = max(3, min(int(_num(a.get("limit")) or 10), 15))
+    return await tg_secretary.triage_inbox(ctx.profile, limit_chats=limit)
+
+
+@tool(
+    "tg_chat_brief",
+    "TELEGRAM-СЕКРЕТАРЬ (ТОЛЬКО ЧТЕНИЕ, только владелец): поднять переписку с конкретным человеком или по теме, "
+    "вытащить договорённости, суммы, даты, неотвеченные вопросы и сделать черновик ответа. "
+    "«О чём мы договаривались с Асилбеком?», «подними чат с дизайнером», «что писал клиент про оплату?». "
+    "Ничего не отправляет сам — только выжимка и черновик.",
+    {
+        "query": P("STRING", "имя человека, @username или ключевое слово темы"),
+        "limit": P("INTEGER", "сколько последних сообщений прочитать (по умолчанию 25, макс. 40)"),
+        "make_draft": P("BOOLEAN", "подготовить черновик ответа (по умолчанию true)"),
+    },
+    ("query",),
+)
+async def _tg_chat_brief(ctx: ToolContext, a: dict[str, Any]) -> dict[str, Any]:
+    from . import access, tg_secretary
+
+    if not access.is_owner(ctx.uid):
+        return {"error": "доступно только владельцу"}
+    query = _str(a.get("query"))
+    if not query:
+        return {"error": "укажи имя человека или тему поиска"}
+    limit = max(5, min(int(_num(a.get("limit")) or 25), 40))
+    make_draft = a.get("make_draft") is not False
+    return await tg_secretary.chat_brief(ctx.profile, query, limit=limit, make_draft=make_draft)
+
+
+@tool(
+    "chief_brief",
+    "ШЕФ-БРИФ (начальник штаба, Pro-синтез): собрать воедино деньги, кассовый разрыв, долги, задачи, календарь, "
+    "открытые хвосты и важные чаты в одну чёткую картину дня — 3 главных фокуса, главный риск и 1 быстрый шаг. "
+    "«Сделай шеф-бриф», «сводка дня», «что сейчас главное?», «разбери мой день».",
+    {"include_tg": P("BOOLEAN", "подтягивать ли личные чаты Telegram (для владельца по умолчанию true)")},
+)
+async def _chief_brief(ctx: ToolContext, a: dict[str, Any]) -> dict[str, Any]:
+    from . import access, chief_brief
+
+    include_tg = access.is_owner(ctx.uid) and (a.get("include_tg") is not False)
+    _rich, plain = await chief_brief.build_chief_brief(ctx.profile, include_tg=include_tg)
+    return {
+        "ok": True,
+        "brief": plain,
+        "note": "Оформи ответ структурированно (## заголовки, ==главные суммы==, • пункты) без лишней воды.",
+    }
+
+
+@tool(
+    "manage_open_loops",
+    "ОТКРЫТЫЕ ХВОСТЫ И ДОГОВОРЁННОСТИ: мягкие ожидания и обещания без жёсткого напоминания "
+    "(«жду ответа от X», «обещал скинуть смету до четверга»). action: list — показать все открытые хвосты, "
+    "add — добавить хвост, close — закрыть решённый хвост по id или фрагменту текста.",
+    {
+        "action": P("STRING", "list | add | close", enum=["list", "add", "close"]),
+        "text": P("STRING", "для add: суть договорённости или ожидания"),
+        "who": P("STRING", "для add: с кем связано (имя человека/компании)"),
+        "due": P("STRING", "для add: ориентировочный срок («до четверга», «2026-12-22»)"),
+        "query_or_id": P("STRING", "для close: id хвоста или слово/имя для закрытия"),
+    },
+    ("action",),
+)
+async def _manage_open_loops(ctx: ToolContext, a: dict[str, Any]) -> dict[str, Any]:
+    from . import jarvis_memory
+
+    action = (_str(a.get("action")) or "list").lower()
+    if action == "list":
+        loops = jarvis_memory.load_loops(ctx.uid, only_open=True)
+        return {"open_loops": loops, "count": len(loops)}
+    if action == "add":
+        txt = _str(a.get("text"))
+        if not txt:
+            return {"error": "text required"}
+        entry = jarvis_memory.add_loop(ctx.uid, txt, who=_str(a.get("who")) or "", due=_str(a.get("due")) or "")
+        if not entry:
+            return {"error": "too short"}
+        return {"ok": True, "added": entry}
+    if action == "close":
+        q = _str(a.get("query_or_id")) or _str(a.get("text")) or ""
+        if not q:
+            return {"error": "query_or_id required"}
+        closed = jarvis_memory.close_loop(ctx.uid, q)
+        return {"ok": True, "closed": closed}
+    return {"error": f"unknown action: {action}"}

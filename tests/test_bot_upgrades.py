@@ -843,3 +843,274 @@ def test_modular_cached_prompt_canonical_tools_and_smart_memory_v2():
     assert "Живу в Андижане" not in merged and "Живу в Ташкенте" in merged
     assert "Зарплата 5 млн" in merged
     assert sum(1 for x in merged if "кофе" in x.lower()) == 1
+
+
+def test_jarvis_memory_open_loops_miss_log_and_background_extraction(tmp_path, monkeypatch):
+    from bot import jarvis_memory, services
+    from bot.context import ai, db
+
+    monkeypatch.setenv("DATA_DIR", str(tmp_path))
+    uid = 4242
+
+    # Open loops CRUD + dedup + prompt block
+    assert jarvis_memory.loops_prompt_block(uid) == ""
+    lp = jarvis_memory.add_loop(uid, "Жду смету от дизайнера", who="Дильшод", due="четверг")
+    assert lp is not None and lp["status"] == "open"
+    dup = jarvis_memory.add_loop(uid, "Жду смету от дизайнера")
+    assert dup is not None and dup["id"] == lp["id"]
+    assert len(jarvis_memory.load_loops(uid)) == 1
+    assert "Дильшод" in jarvis_memory.loops_prompt_block(uid)
+    assert jarvis_memory.close_loop(uid, "Дильшод") == 1
+    assert jarvis_memory.load_loops(uid) == []
+
+    # Correction detector + miss telemetry (secrets masked)
+    assert jarvis_memory.is_user_correction("нет, не так, ты перепутал сумму")
+    assert not jarvis_memory.is_user_correction("привет, сколько потратил сегодня?")
+    jarvis_memory.log_miss(uid, "correction", user_text="нет, не то", tools=["list_tasks"])
+    misses = jarvis_memory.recent_misses(uid)
+    assert len(misses) == 1 and misses[0]["kind"] == "correction"
+
+    # Trivial skip filter
+    assert not jarvis_memory.should_extract("ок")
+    assert not jarvis_memory.should_extract("/menu")
+    assert jarvis_memory.should_extract("Мой брат Асилбек живёт в Ташкенте, жду от него ответ до пятницы")
+
+    # Background extraction with mocked Lite LLM + in-memory user_memory
+    saved = {"facts": "Живу в Андижане"}
+
+    async def fake_user_memory(u):
+        return dict(saved)
+
+    async def fake_save_memory(u, patch):
+        saved.update(patch)
+
+    async def fake_generate(parts, **kwargs):
+        return (
+            '{"facts_add":["Асилбек — брат, живёт в Ташкенте"],'
+            '"facts_forget":[],'
+            '"loops_add":[{"text":"Жду ответ от Асилбека","who":"Асилбек","due":"пятница"}],'
+            '"loops_close":[]}'
+        )
+
+    monkeypatch.setattr(db, "available", lambda name: True)
+    monkeypatch.setattr(services, "user_memory", fake_user_memory)
+    monkeypatch.setattr(services, "save_user_memory", fake_save_memory)
+    monkeypatch.setattr(ai, "generate", fake_generate)
+
+    res = asyncio.run(jarvis_memory.extract_and_update_memory(
+        uid,
+        "Мой брат Асилбек живёт в Ташкенте, жду от него ответ до пятницы",
+        "Понял, запомнил.",
+    ))
+    assert res["loops_added"] == 1
+    assert "Асилбек — брат" in saved["facts"]
+    assert len(jarvis_memory.load_loops(uid)) == 1
+
+
+def test_tg_secretary_triage_sorting_rich_render_and_chat_brief(monkeypatch):
+    from bot import tg_secretary, tg_user
+    from bot.context import ai
+    from bot.profile import Profile
+
+    prof = Profile(telegram_id=8249178218, lang="ru", tz_name="Asia/Tashkent", currency="сум", first_name="Шеф", username="x")
+    monkeypatch.setattr(tg_user, "configured", lambda: True)
+
+    async def fake_attention(limit_chats=12, tz=None):
+        return [
+            {"chat": "Канал-тест", "kind": "private", "unread": 1, "messages": [{"from": "Олег", "at": "11:00", "text": "ок спс"}]},
+            {"chat": "Асилбек", "kind": "private", "unread": 2, "messages": [{"from": "Асилбек", "at": "12:10", "text": "Во сколько сегодня скинешь договор?"}]},
+        ]
+
+    async def fake_triage_gen(parts, **kwargs):
+        return (
+            '{"items":['
+            '{"chat":"Олег","priority":"low","summary":"Поблагодарил","needs_reply":false,"draft":""},'
+            '{"chat":"Асилбек","priority":"urgent","summary":"Ждёт договор сегодня","needs_reply":true,"draft":"Скину договор до 18:00, шеф."}'
+            "]}"
+        )
+
+    monkeypatch.setattr(tg_user, "attention", fake_attention)
+    monkeypatch.setattr(ai, "generate", fake_triage_gen)
+
+    triage = asyncio.run(tg_secretary.triage_inbox(prof))
+    assert triage["ok"] is True
+    assert triage["items"][0]["chat"] == "Асилбек" and triage["items"][0]["priority"] == "urgent"
+    rich_html = tg_secretary.render_inbox_rich(triage, "ru")
+    assert "<h1>" in rich_html and "Асилбек" in rich_html and "Скину договор" in rich_html
+
+    # chat_brief (strictly read-only + draft)
+    async def fake_find_chat(queries):
+        return {"match": {"id": 55, "name": "Асилбек"}}
+
+    async def fake_recent(chat, limit=25, tz=None):
+        return [
+            {"at": "12:00", "out": False, "from": "Асилбек", "text": "Бюджет 3 млн сум, запуск в понедельник"},
+            {"at": "12:05", "out": True, "from": "Я", "text": "Ок, проверю смету"},
+        ]
+
+    async def fake_brief_gen(parts, **kwargs):
+        return (
+            '{"summary":"Согласовали бюджет 3 млн сум и старт в понедельник.",'
+            '"agreements":["Бюджет 3 млн сум","Старт в понедельник"],'
+            '"open_questions":["Подтвердить финальную смету"],'
+            '"draft":"Смету проверил, в понедельник стартуем."}'
+        )
+
+    monkeypatch.setattr(tg_user, "find_chat", fake_find_chat)
+    monkeypatch.setattr(tg_user, "recent", fake_recent)
+    monkeypatch.setattr(ai, "generate", fake_brief_gen)
+
+    brief = asyncio.run(tg_secretary.chat_brief(prof, "Асилбек"))
+    assert brief["ok"] is True and brief["chat"] == "Асилбек"
+    assert "3 млн" in brief["summary"] and brief["draft"].startswith("Смету проверил")
+    assert "ТОЛЬКО ЧТЕНИЕ" in brief["note"]
+
+
+def test_chief_brief_pro_synthesis_and_deterministic_fallback(monkeypatch):
+    from bot import chief_brief
+    from bot.context import ai
+    from bot.profile import Profile
+
+    prof = Profile(telegram_id=1, lang="ru", tz_name="Asia/Tashkent", currency="сум", first_name="Шеф", username="x")
+
+    async def fake_facts(profile, include_tg=True):
+        return {
+            "date": "2026-12-18",
+            "hour": 9,
+            "currency": "сум",
+            "wallet": 2_500_000.0,
+            "card": 2_000_000.0,
+            "cash": 500_000.0,
+            "today_expense": 85_000.0,
+            "cashflow_gap": "Не хватает 500 000 сум до 22.12",
+            "urgent_debts": ["Uzum 2 000 000 — через 2 дн."],
+            "budget_warnings": [],
+            "overdue_tasks": ["Отправить отчёт"],
+            "today_tasks": ["Созвон в 15:00"],
+            "goals_count": 2,
+            "calendar": ["15:00 Созвон"],
+            "open_loops": ["Жду смету от Дильшода"],
+            "tg_waiting": ["Асилбек (ждёт ответа)"],
+        }
+
+    monkeypatch.setattr(chief_brief, "gather_brief_facts", fake_facts)
+
+    async def fake_pro_ok(parts, **kwargs):
+        return (
+            '{"focuses":["Закрыть Uzum 2 млн до 20.12","Ответить Асилбеку","Провести созвон в 15:00"],'
+            '"risk":"Возможен кассовый разрыв 500 000 сум к 22.12",'
+            '"quick_win":"Отправь отчёт прямо сейчас — займёт 5 минут",'
+            '"note":"Спокойный фокус, шеф — всё под контролем."}'
+        )
+
+    monkeypatch.setattr(ai, "generate", fake_pro_ok)
+    rich_html, plain = asyncio.run(chief_brief.build_chief_brief(prof))
+    assert "<h1>" in rich_html and "<mark>" in rich_html and "2 500 000" in rich_html
+    assert "Uzum" in rich_html and "кассовый разрыв" in rich_html and "Отправь отчёт" in plain
+
+    # Fallback when LLM errors
+    async def boom(*a, **k):
+        raise RuntimeError("vertex timeout")
+
+    monkeypatch.setattr(ai, "generate", boom)
+    rich_fb, plain_fb = asyncio.run(chief_brief.build_chief_brief(prof))
+    assert "<h1>" in rich_fb and "2 500 000" in rich_fb and "Uzum" in plain_fb
+
+
+def test_jarvis_tool_router_owner_isolation_and_action_chips():
+    from bot import agent_tools as tools, tool_router
+    from bot.handlers import agent
+    from bot.profile import Profile
+
+    all_decls = tools.declarations()
+    # Non-owner NEVER receives tg_unread_triage / tg_chat_brief even if asking directly
+    guest_decls = tool_router.select_tools(all_decls, "кто писал мне в телеграм? разбери непрочитанные чаты", is_owner=False)
+    guest_names = {d["name"] for d in guest_decls}
+    assert "tg_unread_triage" not in guest_names and "tg_chat_brief" not in guest_names
+
+    # Owner gets full tg_secretary domain + chief_brief / manage_open_loops on brief/loop queries
+    owner_decls = tool_router.select_tools(all_decls, "кто писал мне в телеграм? разбери непрочитанные чаты", is_owner=True)
+    owner_names = {d["name"] for d in owner_decls}
+    assert {"tg_unread_triage", "tg_chat_brief"} <= owner_names
+
+    brief_decls = tool_router.select_tools(all_decls, "сделай шеф-бриф и покажи открытые хвосты", is_owner=True)
+    brief_names = {d["name"] for d in brief_decls}
+    assert {"chief_brief", "manage_open_loops"} <= brief_names
+
+    # Contextual action chips stay compact (at most 1 row of 1-2 premium buttons)
+    prof = Profile(telegram_id=1, lang="ru", tz_name="Asia/Tashkent", currency="сум", first_name="Шеф", username="x")
+    ctx = tools.ToolContext(profile=prof, text="статистика")
+    ctx.calls.append("get_finance_stats")
+    rows = agent.suggest_action_buttons("статистика", ctx, "Итог", "ru", is_owner=True)
+    assert len(rows) == 1 and len(rows[0]) == 2
+    assert all(getattr(b, "icon_custom_emoji_id", None) for b in rows[0])
+
+
+def test_add_finance_entries_batch_duplicate_guard_and_deep_research_multi_query(monkeypatch):
+    from datetime import datetime
+    from types import SimpleNamespace
+    from bot import agent_tools as tools, agent_tools_research as research, services
+    from bot.context import ai, db
+
+    # 1) Batch duplicate guard in add_finance_entries skips already-stored entries
+    from bot import finance as fin
+
+    existing_rows = [
+        {"id": "e1", "entry_date": "2026-12-18", "entry_type": "expense", "amount": 45000, "category": "food", "note": fin.note_with_bucket("Korzinka", "card")},
+    ]
+    inserted_batches = []
+
+    async def fake_fin_entries(uid):
+        return list(existing_rows)
+
+    async def fake_add_fin(uid, payload, entry_date=None, source=None):
+        inserted_batches.append(payload)
+        return [{**p, "id": f"new_{i}"} for i, p in enumerate(payload)]
+
+    monkeypatch.setattr(services, "finance_entries", fake_fin_entries)
+    monkeypatch.setattr(db, "add_finance_entries", fake_add_fin)
+
+    prof = SimpleNamespace(telegram_id=77, lang="ru", today=datetime(2026, 12, 18).date(), tz_name="Asia/Tashkent")
+    ctx = tools.ToolContext(profile=prof, text="загрузи чек")
+    res = asyncio.run(tools._add_entries(ctx, {
+        "items": [
+            {"kind": "expense", "amount": 45000, "category": "food", "note": "Korzinka", "date": "2026-12-18"},
+            {"kind": "expense", "amount": 30000, "category": "transport", "note": "Yandex Go", "date": "2026-12-18"},
+        ],
+    }))
+    assert len(res["added"]) == 1 and res["added"][0]["amount"] == 30000
+    assert len(res["skipped_duplicates"]) == 1 and res["skipped_duplicates"][0]["amount"] == 45000
+
+    # All-duplicates batch returns clean empty added list without error
+    res_all_dup = asyncio.run(tools._add_entries(ctx, {
+        "items": [
+            {"kind": "expense", "amount": 45000, "category": "food", "note": "Korzinka", "date": "2026-12-18"},
+        ],
+        "skip_duplicates": True,
+    }))
+    assert res_all_dup["added"] == [] and len(res_all_dup["skipped_duplicates"]) == 1
+
+    # 2) Multi-query Deep Research runs 2 parallel grounded searches + Pro synthesis for comparisons
+    assert research.is_deep_query("topic", "сравни iPhone 16 и Samsung S25 цена")
+    assert not research.is_deep_query("person", "Том Хэнкс")
+
+    calls = []
+
+    async def fake_research(sys_p, ask_p, **kw):
+        calls.append(ask_p)
+        if "Узбекистан" in ask_p:
+            return "КРАТКО: Локальные цены в Ташкенте.\n\n• iPhone 16: ~11 млн сум", [("olx.uz", "https://olx.uz/1")]
+        return "КРАТКО: Глобальный обзор.\n\n• iPhone 16 мощный чип", [("gsmarena.com", "https://gsmarena.com/1")]
+
+    async def fake_pro_synth(parts, **kw):
+        return (
+            "КРАТКО: iPhone 16 выигрывает по видео, S25 — по экрану.\n\n"
+            "🎯 **Главный вывод**\n• Для фото и видео бери iPhone 16.\n• В Ташкенте цены около 11 млн сум."
+        )
+
+    monkeypatch.setattr(research.ai, "research", fake_research)
+    monkeypatch.setattr(ai, "generate", fake_pro_synth)
+    text, sources = asyncio.run(research._deep_multi_research("sys", "Тема: сравни iPhone 16 и S25", "сравни iPhone 16 и S25 цена", "русский", 2026))
+    assert len(calls) == 2
+    assert len(sources) == 2
+    assert "iPhone 16" in text and "Ташкенте" in text

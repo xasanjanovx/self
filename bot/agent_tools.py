@@ -420,9 +420,13 @@ _ITEM = {
 
 @tool(
     "add_finance_entries",
-    "Записать расходы/доходы напрямую (дата в прошлом, несколько операций сразу, чек) и переводы между своими счетами: "
-    "снял с карты = transfer card→cash, положил на карту = cash→card. ДОЛГИ, займы, кредиты, рассрочку, возвраты — НЕ здесь, а record_debt.",
-    {"items": ARR(_ITEM, "операции")},
+    "Записать расходы/доходы напрямую (дата в прошлом, несколько операций сразу, чек/выписка) и переводы между своими счетами: "
+    "снял с карты = transfer card→cash, положил на карту = cash→card. При пакетной загрузке (2+ операции) автоматически "
+    "пропускает уже записанные дубликаты. ДОЛГИ, займы, кредиты, рассрочку, возвраты — НЕ здесь, а record_debt.",
+    {
+        "items": ARR(_ITEM, "операции"),
+        "skip_duplicates": P("BOOLEAN", "пропускать уже записанные в БД дубликаты (по умолчанию true для 2+ операций)"),
+    },
     ("items",),
 )
 async def _add_entries(ctx: ToolContext, a: dict[str, Any]) -> dict[str, Any]:
@@ -455,12 +459,62 @@ async def _add_entries(ctx: ToolContext, a: dict[str, Any]) -> dict[str, Any]:
                   "он сам посчитает остатки, сроки и карту/наличные") if skipped_debts else None
     if not payload:
         return {"error": debt_error or "nothing to add"}
+
+    # Анти-дубли для банковских выписок и чеков (проверяем только уже сохранённые в БД операции)
+    check_dups = _bool(a.get("skip_duplicates"))
+    if check_dups is None:
+        check_dups = len(payload) >= 2
+    skipped_dups: list[dict[str, Any]] = []
+    if check_dups:
+        try:
+            existing = await services.finance_entries(ctx.uid)
+        except Exception:
+            existing = []
+        if existing:
+            seen_exact: set[tuple[str, str, int, str]] = set()
+            seen_loose: set[tuple[str, str, int]] = set()
+            for row in existing[:300]:
+                r_day = str(row.get("entry_date") or "")[:10]
+                r_type = str(row.get("entry_type") or "")
+                r_amt = int(round(float(row.get("amount") or 0)))
+                r_note = " ".join((fin.clean_note(row.get("note")) or "").lower().split())
+                seen_exact.add((r_day, r_type, r_amt, r_note))
+                if r_amt >= 1000:
+                    seen_loose.add((r_day, r_type, r_amt))
+            filtered: list[dict[str, Any]] = []
+            batch_len = len(payload)
+            for item in payload:
+                i_day = str(item.get("entry_date") or "")[:10]
+                i_type = str(item.get("entry_type") or "")
+                i_amt = int(round(float(item.get("amount") or 0)))
+                i_note = " ".join((fin.clean_note(item.get("note")) or "").lower().split())
+                is_dup = (i_day, i_type, i_amt, i_note) in seen_exact
+                if not is_dup and batch_len >= 3 and i_amt >= 1000 and (i_day, i_type, i_amt) in seen_loose:
+                    is_dup = True
+                if is_dup:
+                    skipped_dups.append({"date": i_day, "amount": item["amount"], "note": fin.clean_note(item.get("note")) or item.get("category")})
+                else:
+                    filtered.append(item)
+            payload = filtered
+
+    if not payload:
+        out_dup: dict[str, Any] = {
+            "added": [],
+            "skipped_duplicates": skipped_dups,
+            "note": f"Все {len(skipped_dups)} операций уже были записаны ранее — дубликаты пропущены.",
+        }
+        if debt_error:
+            out_dup["not_saved"] = debt_error
+        return out_dup
+
     inserted = await db.add_finance_entries(ctx.uid, payload, entry_date=today, source="agent")
     cache.invalidate(ctx.uid, "fin_entries")
     ids = [r.get("id") for r in inserted if r.get("id") is not None]
     undo.push(ctx.uid, {"type": "delete_entries", "ids": ids})
     ctx.mutated = True
     out: dict[str, Any] = {"added": [entry_view(r) for r in inserted]}
+    if skipped_dups:
+        out["skipped_duplicates"] = skipped_dups
     if debt_error:
         out["not_saved"] = debt_error
     return out

@@ -48,7 +48,7 @@ DOMAIN_TOOLS: dict[str, set[str]] = {
         "list_tasks", "add_task", "update_task", "update_tasks", "complete_tasks", "delete_tasks",
         "list_reminders", "add_reminder", "update_reminder", "delete_reminders",
         "add_daily", "list_daily", "daily_done", "delete_daily",
-        "day_plan", "edit_plan", "plan_done", "week_plan",
+        "day_plan", "edit_plan", "plan_done", "week_plan", "chief_brief", "manage_open_loops",
         "calendar_events", "calendar_add_event",
         "place_reminder", "save_place", "list_place_reminders", "delete_place_reminder",
         "update_note", "delete_notes", "delete_by_query",
@@ -80,11 +80,16 @@ DOMAIN_TOOLS: dict[str, set[str]] = {
         "get_settings", "update_settings", "ai_tokens", "ai_status", "set_ai_balance",
         "gcloud_billing", "set_gcloud_info", "telegram_account",
     },
+    "tg_secretary": {
+        "tg_unread_triage", "tg_chat_brief", "draft_message", "telegram_account",
+    },
 }
 
 OWNER_ONLY_TOOLS: set[str] = DOMAIN_TOOLS["vacancy_channel"] | {
-    "telegram_account", "set_gcloud_info", "set_ai_balance", "gcloud_billing", "ai_tokens", "ai_status",
+    "telegram_account", "tg_unread_triage", "tg_chat_brief",
+    "set_gcloud_info", "set_ai_balance", "gcloud_billing", "ai_tokens", "ai_status",
 }
+_OWNER_ONLY_DOMAINS: set[str] = {"vacancy_channel", "tg_secretary"}
 
 _DOMAIN_HINTS: dict[str, tuple[str, ...]] = {
     "finance": (
@@ -109,7 +114,7 @@ _DOMAIN_HINTS: dict[str, tuple[str, ...]] = {
     ),
     "tasks_plan": (
         "esga sol", "каждое утро", "каждый вечер", "по будням",
-        "эслат", "учрашув", "uchrashuv",
+        "эслат", "учрашув", "uchrashuv", "шеф-бриф", "бриф", "сводк", "хвост", "обещал", "жду ответ", "договорённос", "договореннос",
         "задач", "дел", "напомн", "будн", "ежеднев", "каждый день", "план", "распис", "календар", "встреч", "созвон",
         "удали", "убери", "сотри", "перенеси", "сделал", "готово", "выполн", "заметк", "запомн", "место", "гео", "когда буду",
         "vazifa", "eslat", "reja", "o'chir", "ochir", "bajar", "qildim", "taqvim", "task", "remind", "plan", "calendar", "delete",
@@ -147,6 +152,12 @@ _DOMAIN_HINTS: dict[str, tuple[str, ...]] = {
         "телеграм", "за облако", "за ии", "остаток кредита", "google bulut",
         "cloud", "gcp", "google cloud", "биллинг", "бонус", "$300", "300$", "30$", "токен", "верси", "модел", "настройк",
         "сколько стои", "баланс ии", "gemini", "vertex", "аккаунт", "telegram", "sozlama", "billing", "quota", "status",
+    ),
+    "tg_secretary": (
+        "кто писал", "что писали", "непрочитан", "личные чаты", "важные чаты", "переписк",
+        "о чём договаривал", "о чем договаривал", "сообщения в телег", "разбери чаты", "разбери личку",
+        "входящие", "ответить в телег", "секретар", "кто ждёт ответа", "кто ждет ответа", "подними чат",
+        "kim yozdi", "o'qilmagan", "xabarlar", "yozishma", "inbox", "unread", "triage",
     ),
 }
 
@@ -197,7 +208,7 @@ def detect_domains(
     low = normalize(text)
     domains: set[str] = set()
     for dom, hints in _DOMAIN_HINTS.items():
-        if dom == "vacancy_channel" and not is_owner:
+        if dom in _OWNER_ONLY_DOMAINS and not is_owner:
             continue
         if any(h in low for h in hints):
             domains.add(dom)
@@ -238,7 +249,7 @@ def _previous_domains(history: list[dict[str, Any]], is_owner: bool) -> set[str]
 
 
 def discovery_tool(is_owner: bool) -> dict[str, Any]:
-    domains = [d for d in DOMAIN_TOOLS if is_owner or d != "vacancy_channel"]
+    domains = [d for d in DOMAIN_TOOLS if is_owner or d not in _OWNER_ONLY_DOMAINS]
     return {
         "name": "load_tools",
         "description": "Если нужной функции нет в списке, подключи разделы и продолжи запрос. Подключение ничего не выполняет.",
@@ -253,7 +264,7 @@ def expand_tools(decls: list[dict[str, Any]], requested: Any, all_decls: list[di
     """Расширить текущий запрос, не меняя глобальный реестр и права пользователя."""
     if not isinstance(requested, list):
         return {"error": "Нужен список разделов"}
-    valid_domains = {d for d in requested if isinstance(d, str) and d in DOMAIN_TOOLS and (is_owner or d != "vacancy_channel")}
+    valid_domains = {d for d in requested if isinstance(d, str) and d in DOMAIN_TOOLS and (is_owner or d not in _OWNER_ONLY_DOMAINS)}
     names = {name for d in valid_domains for name in DOMAIN_TOOLS.get(d, ())}
     if not is_owner:
         names -= OWNER_ONLY_TOOLS
@@ -291,6 +302,8 @@ DOMAIN_RULES: dict[str, str] = {
         "ЗАДАЧИ И ПЛАН: «Запомни, что …» → add_note (если событие с датой — ещё и add_task с due_date). "
         "«Напомни через 2 часа» → add_reminder (time = сейчас + 2 ч, days=once, date = дата этого времени). "
         "«Составь план / что сегодня делать / план на завтра» → day_plan. "
+        "«Шеф-бриф / сводка дня / что главное сейчас» → chief_brief. "
+        "Открытые обещания и ожидания («жду ответа от X», «какие у меня хвосты») → manage_open_loops. "
         "УДАЛЕНИЕ БЕЗ ХВОСТОВ: при удалении задачи/напоминания/«то, что постоянно приходит» используй delete_by_query (проверяет задачи, напоминания, ежедневные дела и план дня одновременно)."
     ),
     "goals_habits": (
@@ -319,6 +332,11 @@ DOMAIN_RULES: dict[str, str] = {
     "media_gen": (
         "ФОТО И КАРТИНКИ: нарисовать с нуля → generate_image; отредактировать/убрать фон/перевести текст на фото → edit_image; "
         "обещаешь обработать будущее фото → сразу вызови expect_photo. Чек/выписка → add_finance_entries (>15 операций сначала спроси ask_user); одно фото еды без вопроса → hand_off(food)."
+    ),
+    "tg_secretary": (
+        "TELEGRAM-СЕКРЕТАРЬ (ТОЛЬКО ЧТЕНИЕ + ЧЕРНОВИКИ): «кто писал / разбери чаты / что срочного в Telegram» → tg_unread_triage. "
+        "«О чём договаривались с X / подними переписку с X / что писал X» → tg_chat_brief. "
+        "НИКОГДА не отправляй сообщения в Telegram без отдельной явной команды владельца и подтверждения — давай короткую суть и готовый черновик."
     ),
 }
 

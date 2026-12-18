@@ -132,6 +132,8 @@ async def on_startup(bot: Bot) -> None:
         for owner_id in sorted(settings.allowed_telegram_ids):
             await bot.set_my_commands(
                 [BotCommand(command="menu", description="Главное меню / Asosiy menyu"),
+                 BotCommand(command="brief", description="Шеф-бриф дня (Pro)"),
+                 BotCommand(command="inbox", description="Важные чаты Telegram (секретарь)"),
                  BotCommand(command="clear", description="Очистить чат / Chatni tozalash"),
                  BotCommand(command="talk", description="Поговорить с JES"),
                  BotCommand(command="checks", description="Проверки JES и расход на них"),
