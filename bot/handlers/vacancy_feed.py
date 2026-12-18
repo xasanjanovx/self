@@ -288,11 +288,18 @@ def _card_markup(
     *,
     can_publish: bool = True,
     is_rich: bool = False,
+    lazy_no_banner: bool = False,
 ) -> InlineKeyboardMarkup:
-    """Без картинки «Опубликовать» нет: фото обязательно в одном посте с текстом, поэтому вместо неё — «Нарисовать картинку»."""
+    """Без картинки «Опубликовать» нет (кроме режима lazy_banner — там баннер рисуется по клику прямо перед публикацией)."""
     cid = cand["id"]
     source = _btn("🔗 Источник" + _views_label(cand.get("views")), url=cand["url"])
-    if can_publish:
+    if lazy_no_banner:
+        rows = [
+            [_btn("⚡ Баннер + в канал", f"vf:pubimg:{cid}", style="success"), _btn("⏰ Баннер + очередь", f"vf:schedimg:{cid}", style="primary")],
+            [_btn("🎨 Сделать баннер", f"vf:img:{cid}"), _btn("⏭ Пропустить", f"vf:skip:{cid}")],
+            [source],
+        ]
+    elif can_publish:
         if is_rich:
             rows = [
                 [_btn("✅ Опубликовать сейчас", f"vf:pub:{cid}", style="success"), _btn("⏰ В очередь", f"vf:sched:{cid}", style="primary")],
@@ -369,7 +376,8 @@ async def send_card(bot: Bot, chat_id: int, cand: dict[str, Any], *, regenerate:
     или по его кнопке «Другая картинка» — карточка без картинки и без кнопки «Опубликовать». → True, если карточка ушла."""
     image = None if regenerate else _read_image(cand["id"])
     warning = cand.get("image_warning") if image else None
-    if image is None:
+    lazy_mode = bool(feed.cfg("lazy_banner")) and not regenerate and image is None
+    if image is None and not lazy_mode:
         image, warning = await _make_image(cand, again=regenerate)
         cand["image_warning"] = warning
         if image is None:
@@ -378,24 +386,26 @@ async def send_card(bot: Bot, chat_id: int, cand: dict[str, Any], *, regenerate:
             if not regenerate and cand["img_tries"] < IMAGE_TRIES:
                 return False
     post, contact_url, trimmed = _post_html(cand)
-    shown = post if image else post + "\n\n⚠️ Картинки нет — нажми «Нарисовать картинку»."
+    shown = post if image else (post + "\n\n💡 Баннер нарисуется по клику — без лишних трат." if lazy_mode else post + "\n\n⚠️ Картинки нет — нажми «Нарисовать картинку».")
     head = f"📥 {h(str(cand['data'].get('headline') or 'Вакансия'))} · из @{cand['source']}"
     used_rich = False
     ids: list[int] = []
     file_id: str | None = None
     token = getattr(bot, "token", None)
-    if image is not None and feed.cfg("rich_channel") and isinstance(token, str) and ":" in token:
+    if (image is not None or lazy_mode) and feed.cfg("rich_channel") and isinstance(token, str) and ":" in token:
         try:
             from .. import rich_post
 
             vdata = feed.data_from_dict(cand["data"])
             src_note = f"📥 @{cand['source']}" + _views_label(cand.get("views")) if cand.get("source") else None
+            if lazy_mode:
+                src_note = (f"{src_note} · " if src_note else "") + "💡 баннер по клику"
             ids, file_id, _ = await rich_post.send_rich_vacancy(
                 bot,
                 chat_id,
                 vdata,
                 image=image,
-                reply_markup=_card_markup(cand, contact_url, can_publish=True, is_rich=True),
+                reply_markup=_card_markup(cand, contact_url, can_publish=bool(image), is_rich=True, lazy_no_banner=lazy_mode),
                 premium=True,
                 footer_url=settings.vacancy_footer_url,
                 header_note=src_note,
@@ -406,7 +416,11 @@ async def send_card(bot: Bot, chat_id: int, cand: dict[str, Any], *, regenerate:
         except Exception as exc:
             logger.warning("vacancy_feed: Rich-карточка не вышла (%s) — отправляю обычной", exc)
     if not used_rich:
-        ids, file_id, _ = await _send_post(bot, chat_id, shown, image, _card_markup(cand, contact_url, can_publish=bool(image)), head=head)
+        ids, file_id, _ = await _send_post(
+            bot, chat_id, shown, image,
+            _card_markup(cand, contact_url, can_publish=bool(image), lazy_no_banner=lazy_mode),
+            head=head,
+        )
     cand.update({"status": "carded", "card_ids": ids, "chat_id": chat_id, "file_id": file_id, "has_image": bool(image), "card_ts": time.time()})
     from .. import screen as screen_mod
 
@@ -600,6 +614,78 @@ async def cb_schedule(callback: CallbackQuery) -> None:
     await screen_mod.send_note(
         callback.bot, chat_id,
         f"⏰ <b>Запланировано:</b> {title}\nВыйдет в {settings.vacancy_channel} автоматически — <b>{when}</b>.",
+        ttl=60,
+    )
+
+
+@router.callback_query(F.data.startswith("vf:pubimg:"))
+async def cb_publish_with_banner(callback: CallbackQuery) -> None:
+    """Режим экономии баннеров: рисует 1K-баннер ISHDASIZ по клику и сразу публикует Rich-пост в канал."""
+    cand = feed.get_candidate(callback.data.split(":", 2)[2])
+    if cand is None or cand.get("status") in {"published", "scheduled"}:
+        await answer_now(callback, "Эта вакансия уже обработана или стоит в очереди", alert=True)
+        return
+    if not settings.vacancy_channel:
+        await answer_now(callback, "Канал не настроен (VACANCY_CHANNEL)", alert=True)
+        return
+    await answer_now(callback, "🎨 Рисую баннер ISHDASIZ (~30 сек) и публикую…")
+    chat_id = int(cand.get("chat_id") or callback.from_user.id)
+    from .. import screen as screen_mod
+
+    if not (cand.get("file_id") or _read_image(cand["id"])):
+        img, warn_img = await _make_image(cand, again=False)
+        cand["image_warning"] = warn_img
+        if img is None:
+            await screen_mod.send_note(callback.bot, chat_id, "⚠️ Баннер не удалось нарисовать — нажми «Сделать баннер» чуть позже.", ttl=60)
+            return
+        cand["has_image"] = True
+        feed.save()
+    left = feed.hold_left()
+    try:
+        _, post_id = await publish_candidate(callback.bot, cand)
+    except Exception as exc:
+        logger.exception("vacancy_feed: публикация с баннером %s не вышла", cand["id"])
+        await screen_mod.send_note(callback.bot, chat_id, f"⚠️ Не вышло опубликовать: {h(str(exc)[:150])}", ttl=60)
+        return
+    await _delete_card(callback.bot, cand)
+    link = _post_link(post_id)
+    warn = f"\n⚠️ Платный пост наверху был ещё {feed.human_wait(left)} — эта вакансия встала выше него." if left > 0 else ""
+    if cand.get("image_warning"):
+        warn += f"\n{cand['image_warning']}"
+    if cand.get("premium_note"):
+        warn += f"\n⚠️ {cand['premium_note']}"
+    await screen_mod.send_note(callback.bot, chat_id, "✅ Баннер готов и опубликован в канал" + (f": {link}" if link else "") + warn, ttl=60 if warn else 25)
+
+
+@router.callback_query(F.data.startswith("vf:schedimg:"))
+async def cb_schedule_with_banner(callback: CallbackQuery) -> None:
+    """Режим экономии баннеров: рисует 1K-баннер ISHDASIZ по клику и ставит вакансию в ближайший пиковый слот."""
+    cand = feed.get_candidate(callback.data.split(":", 2)[2])
+    if cand is None or cand.get("status") in {"published", "scheduled"}:
+        await answer_now(callback, "Эта вакансия уже обработана или уже в очереди", alert=True)
+        return
+    if not settings.vacancy_channel:
+        await answer_now(callback, "Канал не настроен (VACANCY_CHANNEL)", alert=True)
+        return
+    await answer_now(callback, "🎨 Рисую баннер и ставлю в очередь…")
+    chat_id = int(cand.get("chat_id") or callback.from_user.id)
+    from .. import screen as screen_mod
+
+    if not (cand.get("file_id") or _read_image(cand["id"])):
+        img, warn_img = await _make_image(cand, again=False)
+        cand["image_warning"] = warn_img
+        if img is None:
+            await screen_mod.send_note(callback.bot, chat_id, "⚠️ Баннер не удалось нарисовать — попробуй ещё раз.", ttl=60)
+            return
+        cand["has_image"] = True
+    slot = feed.schedule_candidate(cand)
+    when = feed.format_slot_label(slot)
+    await _delete_card(callback.bot, cand)
+    title = h(str((cand.get("data") or {}).get("headline") or "Вакансия"))
+    warn = f"\n{cand['image_warning']}" if cand.get("image_warning") else ""
+    await screen_mod.send_note(
+        callback.bot, chat_id,
+        f"⏰ <b>Баннер готов, запланировано:</b> {title}\nВыйдет в {settings.vacancy_channel} — <b>{when}</b>.{warn}",
         ttl=60,
     )
 

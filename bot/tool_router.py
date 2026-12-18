@@ -253,16 +253,83 @@ def expand_tools(decls: list[dict[str, Any]], requested: Any, all_decls: list[di
     """Расширить текущий запрос, не меняя глобальный реестр и права пользователя."""
     if not isinstance(requested, list):
         return {"error": "Нужен список разделов"}
-    names = {name for d in requested if isinstance(d, str) for name in DOMAIN_TOOLS.get(d, ())}
+    valid_domains = {d for d in requested if isinstance(d, str) and d in DOMAIN_TOOLS and (is_owner or d != "vacancy_channel")}
+    names = {name for d in valid_domains for name in DOMAIN_TOOLS.get(d, ())}
     if not is_owner:
         names -= OWNER_ONLY_TOOLS
     names -= {d["name"] for d in decls}
-    added = [d for d in all_decls if d["name"] in names]
+    added = sorted((d for d in all_decls if d["name"] in names), key=lambda d: str(d.get("name") or ""))
     decls.extend(added)
-    return {"added": [d["name"] for d in added], "hint": "Используй доступные функции. Не повторяй уже выполненное."}
+    res: dict[str, Any] = {"added": [d["name"] for d in added], "hint": "Используй доступные функции. Не повторяй уже выполненное."}
+    rules = domain_rules(valid_domains)
+    if rules:
+        res["rules"] = rules
+    return res
 
 
-def select_tools(
+DOMAIN_RULES: dict[str, str] = {
+    "finance": (
+        "ФИНАНСЫ: Простая трата/доход сегодня («такси 25000», «обед 40к») → hand_off(finance). "
+        "Снял/положил на карту → add_finance_entries (transfer card↔cash). «На карте сейчас 500к» → set_account_balance. "
+        "Операции с прошлой датой или пачка операций → add_finance_entries напрямую. "
+        "«Проанализируй траты / прогноз / где переплачиваю» → deep_analysis (3–5 находок с цифрами и конкретными советами, названия категорий из category_labels). "
+        "Кассовый разрыв / хватит ли денег до конца недели/месяца → cashflow_radar."
+    ),
+    "debts": (
+        "ДОЛГИ (бухгалтер): Все долги/займы/кредиты/рассрочки/возвраты/«оплатил за друга» → record_debt (суммы и остатки считает инструмент, сам не вычисляй!). "
+        "Займ ≠ доход, возврат ≠ расход. Несколько операций фразы — ОДНИМ вызовом record_debt (items по порядку); «погасил TEZ» без суммы → amount не передавай; "
+        "person передавай точно как сказал пользователь; account — только если назвал карту/наличные. «Купил в рассрочку» → buy_on_credit. "
+        "Если record_debt вернул asked — ничего не пиши. «Без имени» в долгах → clear_unnamed_debt. Срок возврата → set_debt_deadline. "
+        "После записи обязательно укажи остаток по кредитору, ближайший срок, строку «осталось на карте» и warnings. "
+        "При правке старой записи («дал не 2 млн а 1 млн») правь только выбранную операцию; «это было наличными» → update_finance_entry(bucket=cash)."
+    ),
+    "nutrition": (
+        "ПИТАНИЕ: Сообщает, что съел («съел плов») → hand_off(food) (если ккал уже известны или прошлая дата — add_calorie_logs). "
+        "Совет «что поесть» → get_nutrition_summary, предложи 2–4 доступных в Узбекистане варианта с граммами и ккал под остаток дня (опирайся на привычки в еде; ночью — лёгкое белковое)."
+    ),
+    "tasks_plan": (
+        "ЗАДАЧИ И ПЛАН: «Запомни, что …» → add_note (если событие с датой — ещё и add_task с due_date). "
+        "«Напомни через 2 часа» → add_reminder (time = сейчас + 2 ч, days=once, date = дата этого времени). "
+        "«Составь план / что сегодня делать / план на завтра» → day_plan. "
+        "УДАЛЕНИЕ БЕЗ ХВОСТОВ: при удалении задачи/напоминания/«то, что постоянно приходит» используй delete_by_query (проверяет задачи, напоминания, ежедневные дела и план дня одновременно)."
+    ),
+    "goals_habits": (
+        "ЦЕЛИ И ВИДЕО: add_goal (save | spend_cap | weight | habit | custom); «вес 72.5» → log_weight; «сходил в зал» → goal_checkin; «как дела с целями?» → list_goals с цифрами и шагом на сегодня. "
+        "При цели по весу и flag plan_mismatch предложи set_nutrition_plan. "
+        "YouTube-ссылка → save_video (если цель не указана — purpose не передавай, инструмент сам спросит; вернул asked — ничего не пиши). «Продолжи урок» → video_resume_link."
+    ),
+    "wake_prayer": (
+        "ФАДЖР И ЗВОНКИ: «разбуди за N мин до такбира / в 6:30 / по будням / такбир в 5:20» → set_wake; «во сколько разбудишь / когда аср» → get_wake / prayer_times / prayer_times_city; "
+        "«где мечеть рядом?» → mosques_near; «проснулся» → mark_awake (пожелай: «Пусть Аллах примет ваш намаз», без нотаций). "
+        "«Позвони мне / набери» → call_me (ответь одной строкой: «Звоню 📞»). «Проверь/протестируй будильник» → test_wake_call («Звоню как будильник ⏰»)."
+    ),
+    "research_web": (
+        "ПОИСК, ССЫЛКИ И СОВЕТЫ: свежие факты/цены/новости → web_search; погода → weather; курс валют → currency_rates; любая веб-ссылка (кроме YouTube) → fetch_url; "
+        "«придумай / как лучше / идеи» → brainstorm; подробно про фильм/книгу/публичную персону/тему → research (карточка уходит сама, ответь одной фразой; личные данные частных людей не ищи). "
+        "В коротких продолжениях («а сколько ему лет?», «ещё») подставляй предмет из диалога выше."
+    ),
+    "home_phone": (
+        "УМНЫЙ ДОМ И ТЕЛЕФОН: свет/ТВ/кондиционер → home_control (ТВ и кондиционер через ИК-пульт без подтверждения); «какие устройства» → home_list / home_scan; "
+        "«где я» → where_am_i; «экранное время» → screen_time; «пульс/сон/шаги» → watch_health."
+    ),
+    "vacancy_channel": (
+        "КАНАЛ @ishdasiz: команды про очередь вакансий, баннеры, автоподбор, публикацию, расписание, Rich-формат → vacancy_*. "
+        "Если пользователь прислал сырой текст вакансии для оформления → hand_off(vacancy)."
+    ),
+    "media_gen": (
+        "ФОТО И КАРТИНКИ: нарисовать с нуля → generate_image; отредактировать/убрать фон/перевести текст на фото → edit_image; "
+        "обещаешь обработать будущее фото → сразу вызови expect_photo. Чек/выписка → add_finance_entries (>15 операций сначала спроси ask_user); одно фото еды без вопроса → hand_off(food)."
+    ),
+}
+
+
+def domain_rules(domains: set[str]) -> str:
+    """Компактный набор специализированных правил только для активных доменов текущего хода."""
+    ordered = [DOMAIN_RULES[d] for d in sorted(domains) if d in DOMAIN_RULES]
+    return "\n".join(ordered)
+
+
+def select_tools_and_domains(
     all_decls: list[dict[str, Any]],
     text: str,
     *,
@@ -270,8 +337,9 @@ def select_tools(
     has_photo: bool = False,
     has_doc: bool = False,
     is_owner: bool = False,
-) -> list[dict[str, Any]]:
-    """Отфильтровать декларации инструментов под текущий запрос + недавний контекст диалога."""
+) -> tuple[list[dict[str, Any]], set[str]]:
+    """Отфильтровать декларации инструментов + вернуть активные домены.
+    Сортировка по `name` каноническая — повышает попадание в Gemini Implicit Context Cache."""
     domains = detect_domains(text, has_photo=has_photo, has_doc=has_doc, is_owner=is_owner, fallback=False)
     # «удали вторую» после списка еды требует delete_calorie_logs, одного list_* мало.
     if history and len(text or "") <= 120 and (not domains or re.search(
@@ -289,7 +357,23 @@ def select_tools(
     allowed.update(_recent_tool_names(history))
     if not is_owner:
         allowed -= OWNER_ONLY_TOOLS
-    selected = [d for d in all_decls if d.get("name") in allowed]
+    selected = sorted((d for d in all_decls if d.get("name") in allowed), key=lambda d: str(d.get("name") or ""))
+    return selected, domains
+
+
+def select_tools(
+    all_decls: list[dict[str, Any]],
+    text: str,
+    *,
+    history: list[dict[str, Any]] | None = None,
+    has_photo: bool = False,
+    has_doc: bool = False,
+    is_owner: bool = False,
+) -> list[dict[str, Any]]:
+    """Отфильтровать декларации инструментов под текущий запрос + недавний контекст диалога."""
+    selected, _ = select_tools_and_domains(
+        all_decls, text, history=history, has_photo=has_photo, has_doc=has_doc, is_owner=is_owner,
+    )
     return selected
 
 
@@ -314,4 +398,7 @@ def choose_tier(
     return "smart", 256
 
 
-__all__ = ["select_tools", "detect_domains", "choose_tier", "CORE_TOOLS", "DOMAIN_TOOLS", "OWNER_ONLY_TOOLS"]
+__all__ = [
+    "select_tools", "select_tools_and_domains", "detect_domains", "choose_tier",
+    "domain_rules", "DOMAIN_RULES", "CORE_TOOLS", "DOMAIN_TOOLS", "OWNER_ONLY_TOOLS",
+]

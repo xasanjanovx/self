@@ -28,7 +28,8 @@ logger = logging.getLogger(__name__)
 
 MODELS = ("gemini-nano-banana-2.1", "gemini-3.1-flash-image")
 ASPECT = "3:2"                        # как референсы: 1536×1024 — больше места под дизайн, чем у 16:9
-IMAGE_SIZE = "2K"                     # крупнее — мелкий текст и иконки чётче (Telegram потом сам уменьшит)
+IMAGE_SIZE = "2K"                     # базовый размер для шаблонов; для фирменного баннера ISHDASIZ — 1K ниже
+BRAND_IMAGE_SIZE = "1K"               # 18.12 A/B тест: 1K (1024×1024) визуально не отличим от 2K в Telegram, на 36% дешевле ($0.042 vs $0.066) и в 1.6× быстрее
 LOGO_LIGHT = Path(__file__).parent / "assets" / "ishdasiz_logo_light.png"   # для тёмных фонов
 LOGO_NAVY = Path(__file__).parent / "assets" / "ishdasiz_logo_navy.png"     # для светлых (scripts/make_logo.py)
 BRAND_REF = Path(__file__).parent / "assets" / "ishdasiz_brand_ref.jpg"     # фирменный референс ISHDASIZ (Пример 1/3)
@@ -258,7 +259,7 @@ async def inspect(raw: bytes, data: VacancyData, *, expect_empty_corner: bool = 
     → (True, "") всё сошлось | (False, причина) | (None, "") проверить не вышло."""
     from PIL import Image
 
-    from .ai import extract_json, vertex_only
+    from .ai import extract_json, fast_lite_model, vertex_only
     from .context import ai
 
     answer = None
@@ -272,7 +273,16 @@ async def inspect(raw: bytes, data: VacancyData, *, expect_empty_corner: bool = 
     for attempt in (1, 2, 3):
         try:
             with vertex_only():
-                answer = extract_json(await ai.generate(parts, temperature=0.0, json_mode=True, thinking_budget=0, max_tokens=800))
+                answer = extract_json(
+                    await ai.generate(
+                        parts,
+                        model=fast_lite_model(),
+                        temperature=0.0,
+                        json_mode=True,
+                        thinking_budget=0,
+                        max_tokens=800,
+                    )
+                )
             if isinstance(answer, dict):
                 break
             answer = None
@@ -321,8 +331,10 @@ async def vacancy_brand_image(
     """Флагманский фирменный баннер ISHDASIZ (Пример 1/3, 3:2 Telegram):
     ИИ-арт-директор (100% точная сцена под профессию) → Nano Banana 2.1 с референсом BRAND_REF →
     автопроверка текста, цифр и соответствия фото профессии → сжатие под Telegram (без дубля логотипа)."""
-    planned_scene = scene
-    if not planned_scene or len(planned_scene.strip()) < 35 or extra_note:
+    planned_scene = (scene or data.image_prompt or "").strip()
+    # Экономия: rewrite_vacancy уже формирует точное англ. описание фотосцены — отдельный вызов
+    # plan_vacancy_scene нужен только если сцена пустая/короткая или пользователь дал правку extra_note.
+    if not planned_scene or len(planned_scene) < 30 or extra_note:
         try:
             from .context import ai
 
@@ -336,7 +348,7 @@ async def vacancy_brand_image(
         prompt = vac.build_brand_poster_prompt(
             data, scene=planned_scene, variation=variation + attempt - 1, extra_note=extra_note,
         )
-        raw, model = await generate(prompt, ref_image=ref_bytes)
+        raw, model = await generate(prompt, aspect="1:1", size=BRAND_IMAGE_SIZE, ref_image=ref_bytes)
         ok, why = await inspect(raw, data, expect_empty_corner=False)
         logger.info("image_gen: %s [ishdasiz_brand], попытка %d: %s", model, attempt, {True: "принят", None: "не проверен"}.get(ok, why))
         if ok is not False:

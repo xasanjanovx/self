@@ -79,7 +79,8 @@ def reload_free_key() -> None:
     _saved_free_key = None
     _free_paused_until = 0.0
 FREE_PAUSE_S = 3600.0          # бесплатный ответил «лимит» — час идём через платный
-# Быстрая и умная Flash-модель + флагманская Pro-модель (подключается на сложные задачи, пока активен бонус $300)
+# Быстрая и умная Flash-модель + флагманская Pro-модель + ультра-дешёвая Lite для фоновой рутины
+LITE_MODEL = (_os.getenv("GEMINI_LITE_MODEL") or "gemini-3.1-flash-lite").strip()
 FREE_SMART_MODEL = (_os.getenv("GEMINI_FREE_MODEL") or "gemini-3-flash-preview").strip()
 PRO_MODEL = (_os.getenv("GEMINI_PRO_MODEL") or "gemini-3.1-pro-preview").strip()
 PRO_BONUS_MIN_USD = 5.0  # ниже $5 остатка бонуса — автоматически возвращаемся на Flash, чтобы не тронуть $30 депозит
@@ -153,8 +154,16 @@ def bonus_pro_allowed() -> bool:
 
 ARGON = "gemini-4-argon"
 HYDROGEN = "gemini-4-hydrogen"
-FAST_CHAT = "gemini-3.8-flash"
+FAST_CHAT = "gemini-3-flash-preview"  # 18.12 бенчмарк Vertex: 8/8 (100%), 1.39s, 0% 429 (3.8-flash зависал на 40s)
 _model_pauses: dict[str, float] = {}
+_model_strikes: dict[str, int] = {}
+_PAUSE_STEPS_S = (180.0, 600.0, 1800.0)  # экспоненциальный кулдаун при повторных 429: 3м → 10м → 30м
+
+
+def fast_lite_model() -> str:
+    """Уровень 1 (ультра-дёшево и быстро, $0.25/$1.50, 0.78s, 8/8 в бенчмарке):
+    оценка вакансий, разбор чеков/еды/финансов, инспекция баннеров, сжатие памяти."""
+    return LITE_MODEL
 
 
 def pro_model() -> str:
@@ -441,13 +450,14 @@ def _output_cap(model: str, max_tokens: int, tc: dict[str, Any] | None) -> int:
 
 _VERTEX_FALLBACKS: dict[str, tuple[str, ...]] = {
     ARGON: (HYDROGEN, FAST_CHAT),
-    HYDROGEN: (FAST_CHAT, "gemini-3-flash-preview"),
-    "gemini-3.1-pro-preview": ("gemini-2.5-pro", "gemini-3-flash-preview", "gemini-2.5-flash"),
+    HYDROGEN: (FAST_CHAT, "gemini-3.1-flash-lite", "gemini-2.5-flash"),
+    "gemini-3.1-pro-preview": ("gemini-3-flash-preview", "gemini-2.5-flash"),
     "gemini-2.5-pro": ("gemini-3-flash-preview", "gemini-2.5-flash"),
-    "gemini-3-flash-preview": ("gemini-2.5-flash",),
+    "gemini-3-flash-preview": ("gemini-3.1-flash-lite", "gemini-2.5-flash"),
     "gemini-3.8-flash": ("gemini-3-flash-preview", "gemini-2.5-flash"),
-    "gemini-2.5-flash": ("gemini-3-flash-preview",),
-    "gemini-3.5-flash-lite": ("gemini-2.5-flash",),
+    "gemini-2.5-flash": ("gemini-3-flash-preview", "gemini-3.1-flash-lite"),
+    "gemini-3.1-flash-lite": ("gemini-3.5-flash-lite", "gemini-2.5-flash", "gemini-3-flash-preview"),
+    "gemini-3.5-flash-lite": ("gemini-3.1-flash-lite", "gemini-2.5-flash"),
 }
 
 
@@ -662,13 +672,18 @@ class AIService:
                 logger.info("Vertex fallback %s -> %s", model, candidate)
             if candidate in (ARGON, HYDROGEN):
                 try:
-                    async with asyncio.timeout(35 if candidate == ARGON else 15):
+                    async with asyncio.timeout(25 if candidate == ARGON else 12):
                         data = await self._post_vertex(candidate, body, attempts=1)
                 except TimeoutError:
                     self._last_vertex_status = None
                     data = None
                 if data is None and self._last_vertex_status in {None, 429, 503, 504}:
-                    _model_pauses[candidate] = _time.monotonic() + 180
+                    strike = _model_strikes.get(candidate, 0)
+                    _model_strikes[candidate] = strike + 1
+                    pause_s = _PAUSE_STEPS_S[min(strike, len(_PAUSE_STEPS_S) - 1)]
+                    _model_pauses[candidate] = _time.monotonic() + pause_s
+                elif data is not None:
+                    _model_strikes.pop(candidate, None)
             else:
                 data = await self._post_vertex(candidate, body, attempts=_MAX_ATTEMPTS if model == candidate else 2)
             if data is not None:
@@ -1058,7 +1073,7 @@ class AIService:
         )
         items: list[CalorieEstimate] = []
         try:
-            parsed = await self.generate_json(prompt, temperature=0.1)
+            parsed = await self.generate_json(prompt, model=fast_lite_model(), temperature=0.1)
         except Exception:
             logger.exception("parse_nutrition_items failed")
             parsed = []
@@ -1148,7 +1163,7 @@ class AIService:
             f"Сообщение: {raw_text}"
         )
         try:
-            parsed = await self.generate_json(prompt, temperature=0.0, max_tokens=1024)
+            parsed = await self.generate_json(prompt, model=fast_lite_model(), temperature=0.0, max_tokens=1024)
         except Exception:
             logger.exception("parse_finance_ops failed")
             return []
@@ -1209,7 +1224,7 @@ class AIService:
             prompt += f"\nПодсказка пользователя: {hint}"
         text = await self.generate(
             [{"text": prompt}, {"inline_data": {"mime_type": mime_type, "data": base64.b64encode(image_bytes).decode()}}],
-            model=self.vision_model,
+            model=fast_lite_model(),
             temperature=0.0,
             max_tokens=512,
         )
@@ -1321,7 +1336,14 @@ class AIService:
         last_exc: Exception | None = None
         for attempt, temp in enumerate((0.1, 0.0), 1):
             try:
-                text = await self.generate([{"text": prompt}], temperature=temp, json_mode=True, thinking_budget=0, max_tokens=600)
+                text = await self.generate(
+                    [{"text": prompt}],
+                    model=fast_lite_model(),
+                    temperature=temp,
+                    json_mode=True,
+                    thinking_budget=0,
+                    max_tokens=600,
+                )
                 data = extract_json(text)
                 if isinstance(data, dict):
                     return data

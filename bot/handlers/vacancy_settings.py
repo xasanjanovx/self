@@ -49,6 +49,7 @@ def settings_text() -> str:
         f"Зарплата обязательна: <b>{'да' if feed.cfg('require_salary') else 'нет'}</b>",
         f"Формат канала: <b>{'✨ Rich-статья (Bot API 10.2)' if feed.cfg('rich_channel') else '📝 Обычный пост'}</b>",
         f"Баннеры: <b>{'🎨 Фирменный ISHDASIZ' if feed.cfg('brand_banner') else f'Шаблоны ({designs} из {len(vac.DESIGNS)})'}</b>",
+        f"Генерация баннера: <b>{'💡 По клику (экономия ~80%)' if feed.cfg('lazy_banner') else '🖼 Авто заранее'}</b>",
     ])
 
 
@@ -56,6 +57,7 @@ def settings_keyboard() -> InlineKeyboardMarkup:
     start, end = feed.window()
     rich_on = bool(feed.cfg("rich_channel"))
     brand_on = bool(feed.cfg("brand_banner"))
+    lazy_on = bool(feed.cfg("lazy_banner"))
     return InlineKeyboardMarkup(inline_keyboard=[
         [_btn(f"📥 В день: {feed.load()['cap']}", "vf:s:cap"), _btn(f"🕗 С {start:02d}:00", "vf:s:wf"), _btn(f"🕘 До {end:02d}:00", "vf:s:wt")],
         [_btn(f"⏱ Между карточками: {gap_label(int(feed.cfg('card_gap_min')))}", "vf:s:gap"), _btn(f"🛡 Защита: {feed.protect_seconds() / 3600:.0f} ч", "vf:s:prot")],
@@ -64,6 +66,7 @@ def settings_keyboard() -> InlineKeyboardMarkup:
             _btn(f"✨ Формат: {'Rich' if rich_on else 'Обычный'}", "vf:s:rich", style="success" if rich_on else None),
             _btn(f"🎨 Баннер: {'ISHDASIZ' if brand_on else 'Шаблоны'}", "vf:s:brand", style="success" if brand_on else None),
         ],
+        [_btn(f"💡 Баннер: {'По клику' if lazy_on else 'Авто заранее'}", "vf:s:lazy", style="success" if lazy_on else None)],
         [_btn(f"🎨 Дизайны ({len(feed.allowed_designs())}/{len(vac.DESIGNS)})", "vf:ds"), _btn("🛡 Реклама и защита", "vf:ads")],
         [_btn("⬅️ Назад", "vf:panel")],
     ])
@@ -99,6 +102,8 @@ async def cb_setting(callback: CallbackQuery) -> None:
         feed.set_cfg("rich_channel", not feed.cfg("rich_channel"))
     elif key == "brand":
         feed.set_cfg("brand_banner", not feed.cfg("brand_banner"))
+    elif key == "lazy":
+        feed.set_cfg("lazy_banner", not feed.cfg("lazy_banner"))
     await answer_now(callback, note)
     await _show_settings(callback)
 

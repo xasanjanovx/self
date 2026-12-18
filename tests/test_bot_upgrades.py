@@ -718,3 +718,128 @@ def test_rich_channel_buttons_and_tg_user_rich_premium_upgrade(tmp_path, monkeyp
     assert edited_rich[0][0] == "@ishdasiz" and edited_rich[0][1] == 1210
     assert '<tg-button-row align="center">' in edited_rich[0][2]
     assert '<tg-emoji ' in edited_rich[0][2]
+
+
+def test_three_tier_router_exponential_cooldown_and_accurate_prices(monkeypatch):
+    from bot import ai, billing, image_gen
+    from bot.context import settings
+
+    assert ai.fast_lite_model() == "gemini-3.1-flash-lite"
+    assert ai.FAST_CHAT == "gemini-3-flash-preview"
+    assert image_gen.BRAND_IMAGE_SIZE == "1K"
+
+    # Accurate BigQuery-calibrated Vertex prices
+    assert billing.cost("gemini-3-flash-preview", {"promptTokenCount": 1_000_000, "candidatesTokenCount": 1_000_000}) == pytest.approx(3.50)
+    assert billing.cost("gemini-3.1-pro-preview", {"promptTokenCount": 1_000_000, "candidatesTokenCount": 1_000_000}) == pytest.approx(14.00)
+    assert billing.cost("gemini-3.1-flash-lite", {"promptTokenCount": 1_000_000, "candidatesTokenCount": 1_000_000}) == pytest.approx(1.75)
+
+    # Exponential 429 cooldown steps: 180s -> 600s -> 1800s
+    ai._model_pauses.clear()
+    ai._model_strikes.clear()
+    svc = ai.AIService(settings)
+
+    async def always_429(model, payload, attempts):
+        if model == ai.HYDROGEN:
+            svc._last_vertex_status = 429
+            return None
+        svc._last_vertex_status = 200
+        return {"candidates": [{"content": {"parts": [{"text": "ok"}]}}]}
+
+    monkeypatch.setattr(svc, "_post_vertex", always_429)
+    now = [1000.0]
+    monkeypatch.setattr(ai._time, "monotonic", lambda: now[0])
+
+    async def run():
+        try:
+            await svc._vertex_route(ai.HYDROGEN, {"contents": []})
+            assert ai._model_strikes[ai.HYDROGEN] == 1
+            assert ai._model_pauses[ai.HYDROGEN] == pytest.approx(1000.0 + 180.0)
+            now[0] = 1200.0  # past first cooldown
+            await svc._vertex_route(ai.HYDROGEN, {"contents": []})
+            assert ai._model_strikes[ai.HYDROGEN] == 2
+            assert ai._model_pauses[ai.HYDROGEN] == pytest.approx(1200.0 + 600.0)
+            now[0] = 1900.0  # past second cooldown
+            await svc._vertex_route(ai.HYDROGEN, {"contents": []})
+            assert ai._model_strikes[ai.HYDROGEN] == 3
+            assert ai._model_pauses[ai.HYDROGEN] == pytest.approx(1900.0 + 1800.0)
+        finally:
+            await svc.close()
+
+    asyncio.run(run())
+
+
+def test_lazy_banner_skips_upfront_generation_and_shows_one_tap_buttons(tmp_path, monkeypatch):
+    from bot import vacancy_feed as feed
+    from bot.ai import VacancyData
+    from bot.handlers import vacancy_feed as vf_handler
+
+    monkeypatch.setenv("DATA_DIR", str(tmp_path))
+    feed.reset_cache()
+    feed.set_cfg("lazy_banner", True)
+    feed.set_cfg("rich_channel", False)
+
+    vdata = VacancyData(
+        headline="Barista kerak", intro=None, company="CoffeeLab",
+        region_tag="#TOSHKENT", address=None, salary="5 млн", schedule="2/2",
+        phone="+998995554433", telegram="@coffee_hr",
+    )
+    cand = {"id": "lazy1", "status": "new", "source": "src", "url": "https://t.me/src/1", "data": feed.data_to_dict(vdata)}
+    feed.load()["queue"]["lazy1"] = cand
+    feed.save()
+
+    made_images = []
+
+    async def fail_if_called(*args, **kwargs):
+        made_images.append(True)
+        raise AssertionError("lazy_banner=True must NOT draw image upfront in send_card")
+
+    sent_msgs = []
+
+    class FakeBot:
+        async def send_message(self, chat_id, text, reply_markup=None):
+            sent_msgs.append((chat_id, text, reply_markup))
+            return type("M", (), {"message_id": 901})()
+
+    monkeypatch.setattr(vf_handler, "_make_image", fail_if_called)
+    ok = asyncio.run(vf_handler.send_card(FakeBot(), 777, cand))
+    assert ok is True
+    assert made_images == []
+    assert len(sent_msgs) == 1
+    kb = sent_msgs[0][2]
+    cb_datas = [b.callback_data for row in kb.inline_keyboard for b in row if b.callback_data]
+    assert "vf:pubimg:lazy1" in cb_datas
+    assert "vf:schedimg:lazy1" in cb_datas
+    assert "vf:img:lazy1" in cb_datas
+    assert "vf:skip:lazy1" in cb_datas
+
+
+def test_modular_cached_prompt_canonical_tools_and_smart_memory_v2():
+    from bot import agent_tools as tools, agent_tools_extra as extra, tool_router
+    from bot.handlers import agent
+    from bot.profile import Profile
+
+    prof = Profile(telegram_id=1, lang="ru", tz_name="Asia/Tashkent", currency="сум", first_name="Шеф", username="x")
+    core = agent.core_static_prompt(prof)
+    full = agent.static_prompt(prof)
+    assert len(core) < len(full) * 0.55
+    assert "УМНЫЙ ДОМ" not in core and "ПОДЪЁМ НА ФАДЖР" not in core
+
+    # Domain rules only inject relevant slices and tools are canonically sorted
+    decls, domains = tool_router.select_tools_and_domains(tools.declarations(), "сколько потратил на такси?", is_owner=False)
+    names = [d["name"] for d in decls]
+    assert names == sorted(names)
+    rules = tool_router.domain_rules(domains)
+    assert "ФИНАНСЫ" in rules and "УМНЫЙ ДОМ" not in rules
+
+    # Smart Memory v2 replaces contradicting single-value slots & subject keys + near-duplicates
+    cur = ["Вес 78 кг", "Асилбек — коллега", "Живу в Андижане", "Зарплата 5 млн", "Люблю крепкий кофе по утрам"]
+    merged = extra.merge_facts(
+        cur,
+        add=["Вес 74.5 кг", "Асилбек — брат", "Живу в Ташкенте", "Люблю по утрам крепкий кофе"],
+        forget=[],
+    )
+    assert "Вес 78 кг" not in merged and "Вес 74.5 кг" in merged
+    assert "Асилбек — коллега" not in merged and "Асилбек — брат" in merged
+    assert "Живу в Андижане" not in merged and "Живу в Ташкенте" in merged
+    assert "Зарплата 5 млн" in merged
+    assert sum(1 for x in merged if "кофе" in x.lower()) == 1

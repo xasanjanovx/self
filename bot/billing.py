@@ -40,9 +40,12 @@ PRICES: dict[str, dict[str, float]] = {
     # до 31.12.2026 (потом вдвое дороже): 0.75 / 3.75 — ai.google.dev/gemini-api/docs/pricing, 28.09
     "gemini-3.8-flash": {"text_in": 0.75, "audio_in": 0.75, "image_in": 0.75, "text_out": 3.75},
     "gemini-3.7-flash": {"text_in": 0.75, "audio_in": 0.75, "image_in": 0.75, "text_out": 3.75},
+    "gemini-3-flash": {"text_in": 0.50, "audio_in": 1.00, "image_in": 0.50, "text_out": 3.00},
+    "gemini-3.1-pro": {"text_in": 2.00, "audio_in": 2.00, "image_in": 2.00, "text_out": 12.00},
+    "gemini-3-pro": {"text_in": 2.00, "audio_in": 2.00, "image_in": 2.00, "text_out": 12.00},
     "gemini-3.1-flash-lite": {"text_in": 0.25, "audio_in": 0.5, "image_in": 0.25, "text_out": 1.5},
     "gemini-3.8-flash-lite-tts": {"text_in": 0.5, "audio_out": 6.0},
-    "gemini-3.1-flash-tts": {"text_in": 0.5, "audio_out": 10.0},   # Vertex (29.09): цена как у 2.5 Flash TTS — оценка
+    "gemini-3.1-flash-tts": {"text_in": 0.5, "audio_out": 20.0},   # BigQuery Vertex 12.2026: $0.0563 / 2817 = $20/1M audio_out
     "gemini-2.5-flash-preview-tts": {"text_in": 0.5, "audio_out": 10.0},
     "gemini-2.5-pro-preview-tts": {"text_in": 1.0, "audio_out": 20.0},
     "gemini-2.5-flash-lite": {"text_in": 0.1, "audio_in": 0.3, "image_in": 0.1, "text_out": 0.4},

@@ -650,6 +650,7 @@ def _defaults() -> dict[str, Any]:
         "protect_hours": PROTECT_MIN_HOURS, "require_salary": REQUIRE_SALARY,
         "rich_channel": _env_flag("VACANCY_RICH_CHANNEL", False),
         "brand_banner": _env_flag("VACANCY_BRAND_BANNER", False),
+        "lazy_banner": _env_flag("VACANCY_LAZY_BANNER", False),
         "off_designs": [], "ads_on": True, "ads_mode": "delete",
         "ads_cats": {"credit": True, "bank": False, "bets": True, "insure": True},
     }

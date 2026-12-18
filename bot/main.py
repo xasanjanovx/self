@@ -104,6 +104,14 @@ async def on_startup(bot: Bot) -> None:
     except Exception:
         logger.exception("Failed to resolve Gemini models at startup")
     try:
+        from . import gcp_billing
+
+        if gcp_billing.configured():
+            async with asyncio.timeout(10):
+                await gcp_billing.fetch(force=True)
+    except Exception:
+        logger.warning("Startup BigQuery billing warm-up skipped/failed", exc_info=True)
+    try:
         await bot.set_my_commands(
             [
                 BotCommand(command="menu", description="Главное меню / Asosiy menyu"),

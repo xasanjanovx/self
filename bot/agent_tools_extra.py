@@ -77,12 +77,56 @@ async def _ask_user(ctx: ToolContext, a: dict[str, Any]) -> dict[str, Any]:
 
 
 # ------------------------------------------------------------------ memory
+_SINGLE_VALUE_SLOTS: tuple[tuple[str, tuple[str, ...]], ...] = (
+    ("weight", ("вес ", "вес:", "вес —", "вешу ", "vazn ", "vaznim ")),
+    ("salary", ("зарплата", "доход ", "оклад", "maosh", "oylik ")),
+    ("city", ("живу в ", "город:", "город ", "yashayman", "shahar:")),
+    ("wake", ("подъём ", "подъем ", "встаю ", "будильник ", "такбир ")),
+    ("height", ("рост ", "рост:", "bo'yim ")),
+    ("kcal", ("кбжу", "норма калорий", "план питания", "kaloriya ")),
+)
+_FACT_SPLIT_RE = re.compile(r"\s*(?:—|–|:|=| - )\s*", re.U)
+_FACT_TOKEN_RE = re.compile(r"[a-zа-яё0-9']{3,}", re.I)
+MEMORY_COMPACT_THRESHOLD = 28
+
+
 def parse_facts(text: str) -> list[str]:
     return [line.strip(" •-–\t") for line in str(text or "").splitlines() if line.strip(" •-–\t")]
 
 
+def _fact_subject_key(fact: str) -> str:
+    low = " ".join(fact.lower().split())
+    for slot_name, prefixes in _SINGLE_VALUE_SLOTS:
+        if any(low.startswith(p) or f" {p}" in f" {low}" for p in prefixes):
+            return f"slot:{slot_name}"
+    parts = _FACT_SPLIT_RE.split(low, maxsplit=1)
+    if len(parts) == 2 and 3 <= len(parts[0]) <= 36 and len(parts[0].split()) <= 3:
+        return f"subj:{parts[0]}"
+    return ""
+
+
+def _fact_tokens(fact: str) -> set[str]:
+    return set(_FACT_TOKEN_RE.findall(fact.lower()))
+
+
+def _is_similar_or_contradicting(old: str, new: str) -> bool:
+    ol, nl = old.lower(), new.lower()
+    if ol in nl or nl in ol:
+        return True
+    ok, nk = _fact_subject_key(old), _fact_subject_key(new)
+    if ok and ok == nk:
+        return True
+    ot, nt = _fact_tokens(old), _fact_tokens(new)
+    if len(ot) >= 3 and len(nt) >= 3:
+        union = len(ot | nt)
+        if union and (len(ot & nt) / union) >= 0.72:
+            return True
+    return False
+
+
 def merge_facts(current: list[str], add: list[str], forget: list[str]) -> list[str]:
-    """Новые факты — в конец; похожие старые (по подстроке без регистра) заменяются; forget — удаляет по подстроке."""
+    """Умная память v2: новые факты — в конец; заменяет подстроки, противоречащие значения по одному ключу/слоту
+    (например «Вес 78 кг» → «Вес 74.5 кг», «Асилбек — коллега» → «Асилбек — брат») и почти-дубли по Jaccard."""
     out = list(current)
     for f in forget:
         key = f.lower().strip()
@@ -92,10 +136,34 @@ def merge_facts(current: list[str], add: list[str], forget: list[str]) -> list[s
         f = f.strip()[:FACT_MAX_LEN]
         if not f:
             continue
-        key = f.lower()
-        out = [x for x in out if not (x.lower() in key or key in x.lower())]
+        out = [x for x in out if not _is_similar_or_contradicting(x, f)]
         out.append(f)
     return out[-MAX_FACTS:]
+
+
+async def compact_facts_llm(facts: list[str]) -> list[str]:
+    """Сжать и очистить от дублей/противоречий длинный список фактов с помощью дешёвой Lite-модели (~$0.0001)."""
+    if len(facts) < MEMORY_COMPACT_THRESHOLD:
+        return facts
+    try:
+        from .ai import extract_json, fast_lite_model
+        from .context import ai
+
+        prompt = (
+            "Сожми список фактов долгой памяти о пользователе до 15–22 самых важных, актуальных и кратких строк. "
+            "Объедини дубли, при противоречии (например старый и новый вес/город/зарплата) оставь БОЛЕЕ ПОЗДНИЙ факт (ниже в списке). "
+            "Ничего не выдумывай и не удаляй имена людей/проектов. Верни строго JSON-массив строк.\n\n"
+            + "\n".join(f"{i + 1}. {f}" for i, f in enumerate(facts))
+        )
+        raw = await ai.generate([{"text": prompt}], model=fast_lite_model(), temperature=0.0, json_mode=True, thinking_budget=0, max_tokens=1024)
+        parsed = extract_json(raw)
+        if isinstance(parsed, list):
+            cleaned = [str(x).strip()[:FACT_MAX_LEN] for x in parsed if str(x or "").strip()]
+            if 5 <= len(cleaned) <= MAX_FACTS:
+                return cleaned
+    except Exception:
+        logger.debug("memory compact_facts_llm skipped", exc_info=True)
+    return facts
 
 
 @tool(
@@ -114,6 +182,8 @@ async def _remember(ctx: ToolContext, a: dict[str, Any]) -> dict[str, Any]:
         return {"error": "nothing to remember"}
     mem = await services.user_memory(ctx.uid)
     facts = merge_facts(parse_facts(mem.get("facts") or ""), add, forget)
+    if len(facts) >= MEMORY_COMPACT_THRESHOLD:
+        facts = await compact_facts_llm(facts)
     await services.save_user_memory(ctx.uid, {"facts": "\n".join(facts)})
     return {"facts_total": len(facts), "added": add, "forgotten": forget}
 
@@ -528,6 +598,11 @@ async def _ai_status(ctx: ToolContext, a: dict[str, Any]) -> dict[str, Any]:
                         "Расходы Google Cloud — из настроенного Billing export с задержкой; точный остаток промокредита проверяется в Billing → Credits. "
                         "set_ai_balance относится только к AI Studio и не меняет официальный баланс Vertex."),
     }
+    out["models"].update({
+        "рутина (оценка вакансий, парсинг трат/еды/чеков, инспекция баннеров)": ai_mod.fast_lite_model(),
+        "чат с владельцем (повседневный JES)": ai_mod.smart_model(),
+        "сложные задачи, анализ и документы": ai_mod.pro_model(),
+    })
     if gcloud.jes_v4():
         out["models"].update({
             "чат с владельцем (сообщения, задачи из голоса, bot_task)": ai_mod.HYDROGEN,
