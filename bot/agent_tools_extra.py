@@ -204,6 +204,10 @@ async def remember_exchange(uid: int, user_text: str, reply: str, *, when: str, 
         r = " ".join(mask(reply or "").split())[:90]
         lines.append(f"{when} · я: {u}" + (f" → бот: {r}" if r else ""))
         await services.save_user_memory(uid, {"recent": "\n".join(lines[-RECENT_MAX_LINES:])})
+        if len(u) >= 12:
+            from . import jarvis_brain
+
+            jarvis_brain.schedule_index(uid, "exchange", f"Я: {u}\nJES: {r}" if r else u, title=f"Диалог {when}")
     except Exception:
         logger.debug("remember_exchange failed", exc_info=True)
 
@@ -236,9 +240,11 @@ async def memory_prompt(uid: int, *, query: str = "") -> str:
     parts = []
     if facts:
         parts.append("ПАМЯТЬ О ПОЛЬЗОВАТЕЛЕ (факты, которые он сообщал раньше):\n" + "\n".join(f"• {f}" for f in facts))
-    from . import companion, jarvis_memory
+    from . import companion, jarvis_brain, jarvis_memory
     if loops_block := jarvis_memory.loops_prompt_block(uid):
         parts.append(loops_block)
+    if query and (brain_block := jarvis_brain.recall_prompt_block(uid, query)):
+        parts.append(brain_block)
     if preferences := companion.prompt(uid):
         parts.append(preferences)
     if current := session_memory.block(uid):
@@ -787,4 +793,117 @@ async def _manage_open_loops(ctx: ToolContext, a: dict[str, Any]) -> dict[str, A
             return {"error": "query_or_id required"}
         closed = jarvis_memory.close_loop(ctx.uid, q)
         return {"ok": True, "closed": closed}
+    return {"error": f"unknown action: {action}"}
+
+
+@tool(
+    "recall_memory",
+    "ВЕЧНАЯ ПАМЯТЬ И ПОИСК ПО АРХИВУ (гибридный поиск sqlite-vec + BM25): найти что угодно из прошлых разговоров, "
+    "заметок, загруженных документов (договоры, выписки, Word/Excel/PowerPoint), прочитанных ссылок и ночных итогов (Dream). "
+    "«О чём мы говорили про ту квартиру?», «найди договор аренды», «что я скидывал про налоги?», «вспомни мой разговор про ...».",
+    {
+        "query": P("STRING", "поисковый запрос своими словами или ключевыми словами"),
+        "kind": P("STRING", "необязательный фильтр: exchange | fact | note | doc | url | dream", enum=["exchange", "fact", "note", "doc", "url", "dream"]),
+        "limit": P("INTEGER", "сколько результатов вернуть (по умолчанию 6, макс. 12)"),
+    },
+    ("query",),
+)
+async def _recall_memory(ctx: ToolContext, a: dict[str, Any]) -> dict[str, Any]:
+    from . import jarvis_brain
+
+    query = _str(a.get("query"))
+    if not query:
+        return {"error": "query required"}
+    kind = _str(a.get("kind"))
+    lim = max(1, min(int(_num(a.get("limit")) or 6), 12))
+    hits = await jarvis_brain.search(ctx.uid, query, kinds=[kind] if kind else None, limit=lim)
+    return {"hits": hits, "count": len(hits), "brain_stats": jarvis_brain.stats(ctx.uid)}
+
+
+@tool(
+    "manage_heartbeat",
+    "ЛИЧНЫЕ ФОНОВЫЕ ПРОВЕРКИ (Heartbeat): пользователь словами ставит JES тихие фоновые правила-мониторинги "
+    "(«каждый будний день в 18:00 проверяй срочные чаты и долги — если всё чисто, не пиши», «каждые 4 часа проверяй открытые хвосты»). "
+    "action: list — список правил, add — добавить правило, remove — удалить, toggle — вкл/выкл, run_now — проверить правило прямо сейчас.",
+    {
+        "action": P("STRING", "list | add | remove | toggle | run_now", enum=["list", "add", "remove", "toggle", "run_now"]),
+        "title": P("STRING", "для add: короткое название проверки"),
+        "condition": P("STRING", "для add: что именно проверять и при каком условии присылать сигнал"),
+        "schedule": P("STRING", "для add: 'daily 18:00', 'weekdays 18:00', 'weekends 11:00', 'weekly mon 09:00' или 'every 4h'"),
+        "sources": ARR({"type": "STRING", "enum": ["finance", "debts", "tasks", "loops", "tg_inbox"]}, "какие источники проверять"),
+        "query_or_id": P("STRING", "для remove/toggle/run_now: id правила или часть названия"),
+        "enabled": P("BOOLEAN", "для toggle: true или false"),
+    },
+    ("action",),
+)
+async def _manage_heartbeat(ctx: ToolContext, a: dict[str, Any]) -> dict[str, Any]:
+    from . import jarvis_heartbeat as hb
+
+    action = (_str(a.get("action")) or "list").lower()
+    if action == "list":
+        rules = hb.load_rules(ctx.uid)
+        return {"rules": rules, "count": len(rules)}
+    if action == "add":
+        cond = _str(a.get("condition")) or _str(a.get("title"))
+        if not cond:
+            return {"error": "укажи условие проверки (condition)"}
+        title = _str(a.get("title")) or cond[:60]
+        sched = _str(a.get("schedule")) or "daily 18:00"
+        srcs = [str(s) for s in (a.get("sources") or []) if str(s) in hb.VALID_SOURCES]
+        rule = hb.add_rule(ctx.uid, title, cond, schedule=sched, sources=srcs or None)
+        return {"ok": True, "added": rule}
+    if action == "remove":
+        q = _str(a.get("query_or_id")) or _str(a.get("title")) or ""
+        return {"ok": True, "removed": hb.remove_rule(ctx.uid, q)}
+    if action == "toggle":
+        q = _str(a.get("query_or_id")) or _str(a.get("title")) or ""
+        en = a.get("enabled") is not False
+        upd = hb.toggle_rule(ctx.uid, q, en)
+        return {"ok": upd is not None, "rule": upd}
+    if action == "run_now":
+        q = (_str(a.get("query_or_id")) or _str(a.get("title")) or "").lower()
+        rules = hb.load_rules(ctx.uid)
+        target = next((r for r in rules if not q or q == str(r.get("id") or "").lower() or q in str(r.get("title") or "").lower()), None)
+        if not target:
+            return {"error": "правило не найдено"}
+        return await hb.evaluate_rule(ctx.profile, target)
+    return {"error": f"unknown action: {action}"}
+
+
+@tool(
+    "manage_skills",
+    "МОДУЛЬНЫЕ СКИЛЛЫ (Skills-as-Markdown): подключаемые экспертные сценарии JES "
+    "(встроенные: проверка договоров, переговоры и торг, рост @ishdasiz, совет директоров + личные скиллы пользователя). "
+    "action: list — список всех скиллов, get — прочитать скилл, save — создать/обновить личный скилл, delete — удалить личный скилл.",
+    {
+        "action": P("STRING", "list | get | save | delete", enum=["list", "get", "save", "delete"]),
+        "slug": P("STRING", "короткий латинский ключ скилла (например supplier_check)"),
+        "title": P("STRING", "название скилла"),
+        "triggers": ARR({"type": "STRING"}, "слова-триггеры, при которых скилл включается автоматически"),
+        "instructions": P("STRING", "чёткие пошаговые инструкции для JES при срабатывании скилла"),
+    },
+    ("action",),
+)
+async def _manage_skills(ctx: ToolContext, a: dict[str, Any]) -> dict[str, Any]:
+    from . import jarvis_skills as sk
+
+    action = (_str(a.get("action")) or "list").lower()
+    if action == "list":
+        items = [{"slug": s.slug, "title": s.title, "triggers": list(s.triggers), "custom": s.custom} for s in sk.list_skills(ctx.uid)]
+        return {"skills": items, "count": len(items)}
+    if action == "get":
+        q = _str(a.get("slug")) or _str(a.get("title")) or ""
+        found = sk.get_skill(ctx.uid, q)
+        if not found:
+            return {"error": "скилл не найден"}
+        return {"slug": found.slug, "title": found.title, "triggers": list(found.triggers), "instructions": found.body, "custom": found.custom}
+    if action == "save":
+        title = _str(a.get("title")) or _str(a.get("slug")) or "Личный скилл"
+        slug = _str(a.get("slug")) or title
+        trigs = [str(x) for x in (a.get("triggers") or []) if _str(x)]
+        instr = _str(a.get("instructions")) or ""
+        return sk.save_custom_skill(ctx.uid, slug, title, trigs, instr)
+    if action == "delete":
+        slug = _str(a.get("slug")) or _str(a.get("title")) or ""
+        return {"ok": sk.delete_custom_skill(ctx.uid, slug)}
     return {"error": f"unknown action: {action}"}

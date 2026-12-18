@@ -19,7 +19,7 @@ from . import screen as screen_mod
 from .context import ai, db, settings
 from .handlers import build_router
 from .middlewares import AccessMiddleware, DedupeMiddleware, SecretsMiddleware, TidyMiddleware, global_error_handler
-from .workers import brief_worker, cloud_billing_worker, proactive_worker, reminder_worker, report_worker, vacancy_feed_worker, vacancy_guard_worker, wake_worker
+from .workers import brief_worker, cloud_billing_worker, jarvis_background_worker, proactive_worker, reminder_worker, report_worker, vacancy_feed_worker, vacancy_guard_worker, wake_worker
 
 logger = logging.getLogger(__name__)
 background_tasks: list[asyncio.Task[Any]] = []
@@ -153,6 +153,7 @@ async def on_startup(bot: Bot) -> None:
     background_tasks.append(asyncio.create_task(vacancy_feed_worker(bot), name="vacancy-feed-worker"))
     background_tasks.append(asyncio.create_task(vacancy_guard_worker(bot), name="vacancy-guard-worker"))
     background_tasks.append(asyncio.create_task(cloud_billing_worker(bot), name="cloud-billing-worker"))
+    background_tasks.append(asyncio.create_task(jarvis_background_worker(bot), name="jarvis-bg-worker"))
     from . import jes_checks
     background_tasks.append(asyncio.create_task(jes_checks.worker(ai), name="jes-checks"))
     try:

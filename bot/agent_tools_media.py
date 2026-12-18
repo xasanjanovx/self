@@ -28,7 +28,16 @@ async def _fetch_url(ctx: ToolContext, a: dict[str, Any]) -> dict[str, Any]:
     url = _str(a.get("url"))
     if not url:
         return {"error": "url required"}
-    return await doc_reader.fetch_url_text(url)
+    res = await doc_reader.fetch_url_text(url)
+    if res.get("text") and not res.get("error"):
+        from . import jarvis_brain
+
+        jarvis_brain.schedule_index(
+            ctx.uid, "url", str(res["text"])[:2500],
+            title=str(res.get("title") or url)[:180],
+            meta={"url": str(res.get("url") or url)[:300]},
+        )
+    return res
 
 
 @tool(

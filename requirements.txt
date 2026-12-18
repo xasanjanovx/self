@@ -14,3 +14,8 @@ edge-tts==7.2.8
 Pillow>=10
 # подпись JWT сервисного аккаунта Google Cloud BigQuery, bot/gcp_billing.py
 rsa>=4.9
+# вечный гибридный мозг (векторы + BM25), bot/jarvis_brain.py
+sqlite-vec>=0.1.6
+# супер-ридер ссылок и документов (Word/PowerPoint/HTML/EPUB), bot/doc_reader.py
+trafilatura>=2.0.0
+markitdown[docx,pptx]>=0.1.0

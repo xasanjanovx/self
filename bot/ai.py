@@ -758,6 +758,46 @@ class AIService:
             logger.warning("Gemini hit MAX_TOKENS for model %s", model)
         return text
 
+    async def embed(self, text: str, *, dim: int = 256) -> list[float] | None:
+        """Семантический эмбеддинг (256d Matryoshka) через Vertex/Gemini для jarvis_brain.
+        Уважает защиту $30 и при недоступности эндпоинта ставит паузу, чтобы не тормозить бот."""
+        clean = " ".join(str(text or "").split())[:2000]
+        if not clean:
+            return None
+        now = _time.monotonic()
+        if now < getattr(self, "_embed_paused_until", 0.0):
+            return None
+        if gcloud.guard_block_reason():
+            return None
+        key = gcloud.vertex_key()
+        try:
+            if key:
+                for model in ("gemini-embedding-001", "text-embedding-004"):
+                    url = f"{gcloud.VERTEX_BASE}/{model}:predict"
+                    payload = {"instances": [{"content": clean}], "parameters": {"outputDimensionality": dim}}
+                    resp = await self._client.post(url, json=payload, headers={"x-goog-api-key": key}, timeout=6.0)
+                    if resp.status_code == 200:
+                        preds = (resp.json() or {}).get("predictions") or []
+                        vals = ((preds[0].get("embeddings") or {}).get("values") or []) if preds else []
+                        if len(vals) == dim:
+                            return [float(x) for x in vals]
+                    if resp.status_code in {401, 403, 404}:
+                        continue
+                    break
+            if gcloud.studio_allowed() and self.api_key:
+                url = f"{self.base_url}/text-embedding-004:embedContent"
+                payload = {"content": {"parts": [{"text": clean}]}, "outputDimensionality": dim}
+                resp = await self._client.post(url, json=payload, timeout=6.0)
+                if resp.status_code == 200:
+                    vals = ((resp.json() or {}).get("embedding") or {}).get("values") or []
+                    if len(vals) == dim:
+                        return [float(x) for x in vals]
+        except Exception:
+            logger.debug("ai.embed failed", exc_info=True)
+        # Если эндпоинт недоступен для ключа — не дёргаем 6 часов (локальный sqlite-vec + FTS5 работает за <3 мс)
+        self._embed_paused_until = now + 6 * 3600.0
+        return None
+
     async def agent_step(
         self,
         contents: list[dict[str, Any]],

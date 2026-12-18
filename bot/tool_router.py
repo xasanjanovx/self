@@ -26,6 +26,7 @@ CORE_TOOLS: set[str] = {
     "list_notes",
     "find_records",
     "recall_deeds",
+    "recall_memory",
     "draft_message",
 }
 
@@ -49,6 +50,7 @@ DOMAIN_TOOLS: dict[str, set[str]] = {
         "list_reminders", "add_reminder", "update_reminder", "delete_reminders",
         "add_daily", "list_daily", "daily_done", "delete_daily",
         "day_plan", "edit_plan", "plan_done", "week_plan", "chief_brief", "manage_open_loops",
+        "manage_heartbeat", "manage_skills",
         "calendar_events", "calendar_add_event",
         "place_reminder", "save_place", "list_place_reminders", "delete_place_reminder",
         "update_note", "delete_notes", "delete_by_query",
@@ -78,7 +80,7 @@ DOMAIN_TOOLS: dict[str, set[str]] = {
     },
     "system_cloud": {
         "get_settings", "update_settings", "ai_tokens", "ai_status", "set_ai_balance",
-        "gcloud_billing", "set_gcloud_info", "telegram_account",
+        "gcloud_billing", "set_gcloud_info", "telegram_account", "manage_heartbeat", "manage_skills",
     },
     "tg_secretary": {
         "tg_unread_triage", "tg_chat_brief", "draft_message", "telegram_account",
@@ -115,6 +117,7 @@ _DOMAIN_HINTS: dict[str, tuple[str, ...]] = {
     "tasks_plan": (
         "esga sol", "каждое утро", "каждый вечер", "по будням",
         "эслат", "учрашув", "uchrashuv", "шеф-бриф", "бриф", "сводк", "хвост", "обещал", "жду ответ", "договорённос", "договореннос",
+        "автопроверк", "авто-проверк", "heartbeat", "монитор", "следи за", "скилл", "сценари", "правило проверк",
         "задач", "дел", "напомн", "будн", "ежеднев", "каждый день", "план", "распис", "календар", "встреч", "созвон",
         "удали", "убери", "сотри", "перенеси", "сделал", "готово", "выполн", "заметк", "запомн", "место", "гео", "когда буду",
         "vazifa", "eslat", "reja", "o'chir", "ochir", "bajar", "qildim", "taqvim", "task", "remind", "plan", "calendar", "delete",
@@ -304,6 +307,8 @@ DOMAIN_RULES: dict[str, str] = {
         "«Составь план / что сегодня делать / план на завтра» → day_plan. "
         "«Шеф-бриф / сводка дня / что главное сейчас» → chief_brief. "
         "Открытые обещания и ожидания («жду ответа от X», «какие у меня хвосты») → manage_open_loops. "
+        "Фоновые авто-проверки («каждый день в 18:00 проверяй…», Heartbeat) → manage_heartbeat; подключаемые скиллы/сценарии → manage_skills; "
+        "поиск по старым диалогам, заметкам, загруженным документам и ссылкам → recall_memory. "
         "УДАЛЕНИЕ БЕЗ ХВОСТОВ: при удалении задачи/напоминания/«то, что постоянно приходит» используй delete_by_query (проверяет задачи, напоминания, ежедневные дела и план дня одновременно)."
     ),
     "goals_habits": (

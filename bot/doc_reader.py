@@ -25,10 +25,29 @@ MAX_TEXT_CHARS = 18_000
 MAX_URL_BYTES = 2 * 1024 * 1024
 
 _TEXT_EXTS = {
-    ".txt", ".md", ".markdown", ".json", ".yaml", ".yml", ".xml", ".html", ".htm",
+    ".txt", ".md", ".markdown", ".json", ".yaml", ".yml", ".xml",
     ".log", ".ini", ".cfg", ".py", ".js", ".ts", ".sql", ".env",
 }
+_HTML_EXTS = {".html", ".htm"}
+_MARKITDOWN_EXTS = {".pptx", ".pptm", ".epub", ".rtf"}
 _IMAGE_EXTS = {".jpg", ".jpeg", ".png", ".webp", ".gif"}
+_MD_CONVERTER: Any = None
+
+
+def _markitdown_convert(raw: bytes, ext: str) -> str:
+    """Конвертировать документ в чистый Markdown через Microsoft MarkItDown (таблицы, заголовки, списки)."""
+    global _MD_CONVERTER
+    try:
+        from markitdown import MarkItDown  # type: ignore
+
+        if _MD_CONVERTER is None:
+            _MD_CONVERTER = MarkItDown()
+        res = _MD_CONVERTER.convert_stream(io.BytesIO(raw), file_extension=ext)
+        text = str(getattr(res, "text_content", "") or "").strip()
+        return text[:MAX_TEXT_CHARS]
+    except Exception:
+        logger.debug("markitdown convert failed for %s", ext, exc_info=True)
+        return ""
 
 
 @dataclass
@@ -149,11 +168,24 @@ def parse_document(raw: bytes, filename: str, mime_type: str = "") -> ParsedDocu
 
     if ext == ".docx" or "wordprocessingml" in mime:
         try:
-            text = _parse_docx(raw)
+            text = _markitdown_convert(raw, ".docx") or _parse_docx(raw)
             return ParsedDocument("docx", name, text=text, summary_hint=f"Документ Word «{name}»")
         except Exception as exc:
             logger.warning("docx parse failed (%s): %s", name, exc)
             return ParsedDocument("unsupported", name, summary_hint=f"Не удалось прочитать Word: {exc}")
+
+    if ext in _MARKITDOWN_EXTS or "presentationml" in mime or "epub" in mime:
+        use_ext = ext or (".pptx" if "presentationml" in mime else ".epub")
+        text = _markitdown_convert(raw, use_ext)
+        if text:
+            kind_name = "pptx" if use_ext.startswith(".ppt") else use_ext.lstrip(".")
+            return ParsedDocument(kind_name, name, text=text, summary_hint=f"Документ «{name}»")
+        return ParsedDocument("unsupported", name, summary_hint=f"Не удалось прочитать файл «{name}».")
+
+    if ext in _HTML_EXTS or mime == "text/html":
+        title, text = extract_html_text(_decode_text(raw), max_chars=MAX_TEXT_CHARS)
+        full = f"# {title}\n\n{text}".strip() if title and not text.startswith("#") else text
+        return ParsedDocument("html", name, text=full[:MAX_TEXT_CHARS], summary_hint=f"HTML-документ «{name}»")
 
     if ext in _TEXT_EXTS or mime.startswith("text/") or mime == "application/json":
         text = _decode_text(raw)[:MAX_TEXT_CHARS]
@@ -187,9 +219,30 @@ _TITLE_RE = re.compile(r"<title\b[^>]*>(.*?)</title>", re.I | re.S)
 _TAG_RE = re.compile(r"<[^>]+>")
 
 
-def extract_html_text(raw_html: str, *, max_chars: int = 12_000) -> tuple[str, str]:
+def extract_html_text(raw_html: str, *, url: str = "", max_chars: int = 12_000) -> tuple[str, str]:
+    """Извлечь основной контент HTML без баннеров, меню и футеров (trafilatura → Markdown, резерв — regex)."""
     m = _TITLE_RE.search(raw_html or "")
     title = re.sub(r"\s+", " ", html.unescape(m.group(1))).strip() if m else ""
+    try:
+        import trafilatura  # type: ignore
+
+        extracted = trafilatura.extract(
+            raw_html or "",
+            url=url or None,
+            include_tables=True,
+            include_comments=False,
+            output_format="markdown",
+            favor_precision=False,
+        )
+        if not title:
+            meta = trafilatura.extract_metadata(raw_html or "", default_url=url or None)
+            if meta and getattr(meta, "title", None):
+                title = str(meta.title).strip()
+        if extracted and len(extracted.strip()) >= 40:
+            return title[:200], extracted.strip()[:max_chars]
+    except Exception:
+        logger.debug("trafilatura extract failed — falling back to regex", exc_info=True)
+
     body = _STRIP_BLOCKS.sub(" ", raw_html or "")
     body = re.sub(r"</?(?:p|div|br|li|h[1-6]|tr|section|article)\b[^>]*>", "\n", body, flags=re.I)
     body = _TAG_RE.sub(" ", body)
@@ -229,7 +282,7 @@ async def fetch_url_text(url: str, *, max_chars: int = 12_000) -> dict[str, Any]
 
     text_raw = _decode_text(content)
     if "html" in ctype or "<html" in text_raw[:500].lower():
-        title, text = extract_html_text(text_raw, max_chars=max_chars)
+        title, text = extract_html_text(text_raw, url=str(resp.url), max_chars=max_chars)
     else:
         title, text = "", text_raw[:max_chars]
     if not text.strip():

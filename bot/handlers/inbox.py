@@ -237,6 +237,13 @@ async def handle_document_message(message: Message, state: FSMContext, profile: 
         )
         ok = await agent.handle_command(message, state, profile, text, document=parsed.inline_blob)
     else:
+        if parsed.text:
+            from .. import jarvis_brain
+
+            jarvis_brain.schedule_index(
+                profile.telegram_id, "doc", parsed.text[:3000],
+                title=fname[:180], meta={"kind": parsed.kind},
+            )
         text = (
             f"[файл: {fname} ({parsed.kind})]\n"
             + (f"Запрос пользователя: {caption}\n\n" if caption else "Проанализируй содержимое файла (если это таблица/выписка операций — извлеки и предложи/запиши траты; иначе дай суть):\n\n")

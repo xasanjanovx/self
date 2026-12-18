@@ -30,6 +30,7 @@ from .. import agent_memory
 from .. import agent_tools as tools
 from .. import i18n
 from .. import jarvis_memory
+from .. import jarvis_skills
 from .. import rich_post
 from .. import tool_router
 from ..about import ABOUT_SELF
@@ -559,7 +560,7 @@ async def _run_agent(
         allowed = {"calculate", "ask_user", "find_records", "get_finance_stats", "get_nutrition_summary",
                    "list_tasks", "list_reminders", "list_notes", "list_finance_entries", "list_budgets",
                    "list_debts", "list_goals", "get_wake", "prayer_times", "prayer_times_city", "my_habits",
-                   "tg_unread_triage", "tg_chat_brief", "chief_brief"}
+                   "tg_unread_triage", "tg_chat_brief", "chief_brief", "recall_memory"}
         decls = [d for d in decls if d["name"] in allowed]
         system += "\nЭтот запрос только для чтения. Ничего не сохраняй и не отправляй, не подключай другие инструменты."
     budget = thinking_budget if thinking_budget is not None else settings.agent_thinking_budget
@@ -573,7 +574,8 @@ async def _run_agent(
             "все суммы взяты из инструментов/calculate, ни одного выдуманного факта."
         )
         dom_rules = f"{dom_rules}\n{pro_check}" if dom_rules else pro_check
-    rules_prefix = f"[ПРАВИЛА РАЗДЕЛОВ]\n{dom_rules}\n[/ПРАВИЛА]\n\n" if dom_rules else ""
+    skill_block = jarvis_skills.active_skill_block(profile.telegram_id, text) if dynamic else ""
+    rules_prefix = (f"[ПРАВИЛА РАЗДЕЛОВ]\n{dom_rules}\n[/ПРАВИЛА]\n\n" if dom_rules else "") + (f"{skill_block}\n\n" if skill_block else "")
     prefetch_note = ""
     if dynamic and (active_domains & {"finance", "debts"}):
         prefetch_note = await _prefetch_cashflow_hint(profile)
@@ -638,6 +640,8 @@ async def _run_agent(
                     _changes_state(name)
                     or (name == "telegram_account" and args.get("action") != "read")
                     or (name == "manage_open_loops" and args.get("action") != "list")
+                    or (name == "manage_heartbeat" and args.get("action") not in {"list", "run_now"})
+                    or (name == "manage_skills" and args.get("action") not in {"list", "get"})
                 )
                 if changing and not result.get("error") and result.get("ok") is not False:
                     completed[key] = result

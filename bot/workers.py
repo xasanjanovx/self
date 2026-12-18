@@ -792,4 +792,40 @@ async def cloud_billing_worker(bot: Bot) -> None:
         await asyncio.sleep(interval)
 
 
-__all__ = ["report_worker", "brief_worker", "reminder_worker", "proactive_worker", "wake_worker", "vacancy_feed_worker", "vacancy_guard_worker", "cloud_billing_worker"]
+async def jarvis_background_worker(bot: Bot) -> None:
+    """Фоновый цикл Джарвиса (раз в 5 мин):
+    1) Личный Heartbeat-монитор (пишет ТОЛЬКО при реальном событии, иначе молчит);
+    2) Ночной Dream-цикл (03:15–04:30 по времени пользователя): консолидация дневных диалогов и памяти."""
+    from . import jarvis_brain, jarvis_heartbeat
+
+    logger.info("Jarvis background worker started (heartbeat + nightly dream)")
+    await asyncio.sleep(45)  # даём старту и прогреву BigQuery завершиться спокойно
+    while True:
+        try:
+            user_ids = access.user_ids() or [int(u["telegram_id"]) for u in await db.list_users()]
+            for uid in user_ids:
+                if blocked.is_blocked(uid) or not access.is_allowed(uid):
+                    continue
+                try:
+                    profile = await profile_by_id(uid)
+                    await jarvis_heartbeat.tick_user(bot, profile)
+                    # Ночной Dream-цикл в окне 03:15–04:30 раз в сутки
+                    now_m = profile.now.hour * 60 + profile.now.minute
+                    if 3 * 60 + 15 <= now_m <= 4 * 60 + 30:
+                        if jarvis_brain.last_dream_date(uid) != profile.today.isoformat():
+                            await jarvis_brain.run_dream_cycle(profile)
+                except TelegramForbiddenError:
+                    pass
+                except Exception:
+                    logger.warning("jarvis_background_worker error for uid=%s", uid, exc_info=True)
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            logger.exception("Jarvis background worker iteration failed")
+        await asyncio.sleep(300)
+
+
+__all__ = [
+    "report_worker", "brief_worker", "reminder_worker", "proactive_worker", "wake_worker",
+    "vacancy_feed_worker", "vacancy_guard_worker", "cloud_billing_worker", "jarvis_background_worker",
+]

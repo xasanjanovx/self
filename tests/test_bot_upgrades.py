@@ -1114,3 +1114,176 @@ def test_add_finance_entries_batch_duplicate_guard_and_deep_research_multi_query
     assert len(calls) == 2
     assert len(sources) == 2
     assert "iPhone 16" in text and "Ташкенте" in text
+
+
+def test_jarvis_brain_hybrid_sqlite_vec_fts5_temporal_and_dream(tmp_path, monkeypatch):
+    from bot import jarvis_brain, jarvis_memory, services
+    from bot.context import ai, db
+    from bot.profile import Profile
+
+    monkeypatch.setenv("DATA_DIR", str(tmp_path))
+    uid = 9001
+
+    # Session-Kind Gating blocks cron/heartbeat noise
+    assert jarvis_brain.index_entry(uid, "exchange", "Heartbeat ping status OK", source_session="heartbeat") is None
+
+    # Index multilingual notes, docs, and facts
+    id1 = jarvis_brain.index_entry(uid, "doc", "Договор аренды офиса в Ташкенте, 500 долларов в месяц до декабря", title="contract.docx")
+    id2 = jarvis_brain.index_entry(uid, "exchange", "Обсуждали запуск канала вакансий Ishdasiz и рекламу", title="Диалог")
+    id3 = jarvis_brain.index_entry(uid, "fact", "Старый тариф интернета 150 000 сум в месяц", title="Досье")
+    assert id1 and id2 and id3
+
+    st = jarvis_brain.stats(uid)
+    assert st["total"] == 3 and st["vec_enabled"] is True
+
+    # Hybrid FTS5 + sqlite-vec RRF finds morphological match ("договора" -> "Договор аренды")
+    hits = jarvis_brain.search_sync(uid, "что было в договоре про 500 долларов?")
+    assert hits and hits[0]["title"] == "contract.docx"
+
+    # Auto-recall prompt block activates on past/document queries
+    blk = jarvis_brain.recall_prompt_block(uid, "помнишь договор аренды в Ташкенте?")
+    assert "contract.docx" in blk
+
+    # Graphiti temporal superseding marks old fact with valid_until without deleting history
+    sup = jarvis_brain.mark_superseded(uid, "старый тариф", until="2026-12-18")
+    assert sup == 1
+    current_only = jarvis_brain.search_sync(uid, "тариф интернета", only_current=True)
+    assert all("Старый тариф" not in h["content"] for h in current_only)
+
+    # Nightly Dream consolidation updates facts, closes loops, and writes HISTORY_{uid}.md
+    jarvis_memory.add_loop(uid, "Жду смету от Дильшода", who="Дильшод")
+    saved_mem = {"facts": "Живу в Андижане"}
+
+    async def fake_user_memory(u):
+        return dict(saved_mem)
+
+    async def fake_save_memory(u, patch):
+        saved_mem.update(patch)
+
+    async def fake_dream_llm(parts, **kwargs):
+        return (
+            '{"journal":"• Разобрали договор аренды на 500 USD.\\n• Обсудили рост канала Ishdasiz.",'
+            '"facts_add":["Аренда офиса — 500 USD/мес"],'
+            '"facts_forget":[],'
+            '"loops_close":["Дильшод"],'
+            '"lesson":"Сверять даты выписки перед записью"}'
+        )
+
+    monkeypatch.setattr(db, "available", lambda name: True)
+    monkeypatch.setattr(services, "user_memory", fake_user_memory)
+    monkeypatch.setattr(services, "save_user_memory", fake_save_memory)
+    monkeypatch.setattr(ai, "generate", fake_dream_llm)
+
+    prof = Profile(telegram_id=uid, lang="ru", tz_name="Asia/Tashkent", currency="сум", first_name="Шеф", username="x")
+    res = asyncio.run(jarvis_brain.run_dream_cycle(prof, force=True))
+    assert res["ok"] is True and res["loops_closed"] == 1
+    assert "Аренда офиса" in saved_mem["facts"] and "Правило JES:" in saved_mem["facts"]
+    hist_file = tmp_path / f"HISTORY_{uid}.md"
+    assert hist_file.exists() and "500 USD" in hist_file.read_text(encoding="utf-8")
+
+
+def test_jarvis_heartbeat_schedule_silent_ok_and_alert(tmp_path, monkeypatch):
+    from datetime import datetime
+    from zoneinfo import ZoneInfo
+    from bot import chief_brief, jarvis_heartbeat as hb
+    from bot.context import ai
+    from bot.profile import Profile
+
+    monkeypatch.setenv("DATA_DIR", str(tmp_path))
+    uid = 9002
+    rule = hb.add_rule(uid, "Вечерний контроль", "Проверь срочные долги и чаты", schedule="weekdays 18:00", sources=["debts", "tg_inbox"])
+    assert rule["schedule"] == "weekdays 18:00"
+    assert (tmp_path / f"HEARTBEAT_{uid}.md").exists()
+
+    tz = ZoneInfo("Asia/Tashkent")
+    # Weekday 18:10 -> due; Saturday 18:10 -> NOT due
+    assert hb.is_rule_due(rule, datetime(2026, 12, 18, 18, 10, tzinfo=tz)) is True
+    assert hb.is_rule_due(rule, datetime(2026, 12, 19, 18, 10, tzinfo=tz)) is False
+
+    # Periodic rule respects night silence (02:00 -> False, 14:00 -> True)
+    periodic = hb.add_rule(uid, "Хвосты", "Проверь хвосты", schedule="every 4h", sources=["loops"])
+    assert hb.is_rule_due(periodic, datetime(2026, 12, 18, 2, 0, tzinfo=tz)) is False
+    assert hb.is_rule_due(periodic, datetime(2026, 12, 18, 14, 0, tzinfo=tz)) is True
+
+    prof = Profile(telegram_id=uid, lang="ru", tz_name="Asia/Tashkent", currency="сум", first_name="Шеф", username="x")
+
+    # No signals -> silent without calling LLM
+    async def quiet_facts(p, include_tg=False):
+        return {"wallet": 1_000_000, "currency": "сум", "today_expense": 0, "cashflow_gap": "", "budget_warnings": [],
+                "urgent_debts": [], "overdue_tasks": [], "today_tasks": [], "open_loops": [], "tg_waiting": []}
+
+    async def boom_if_called(*a, **k):
+        raise AssertionError("LLM must not be called when selected sources have zero signals")
+
+    monkeypatch.setattr(chief_brief, "gather_brief_facts", quiet_facts)
+    monkeypatch.setattr(ai, "generate", boom_if_called)
+    silent = asyncio.run(hb.evaluate_rule(prof, rule))
+    assert silent["triggered"] is False
+
+    # Urgent debt present -> triggers Rich alert with premium emojis
+    async def loud_facts(p, include_tg=False):
+        return {"wallet": 1_000_000, "currency": "сум", "today_expense": 0, "cashflow_gap": "", "budget_warnings": [],
+                "urgent_debts": ["Uzum 2 000 000 — завтра"], "overdue_tasks": [], "today_tasks": [], "open_loops": [], "tg_waiting": []}
+
+    async def alert_llm(parts, **k):
+        return '{"trigger":true,"headline":"Завтра платёж Uzum","body":"• Uzum 2 000 000 сум — срок завтра","action":"Пополнить карту сегодня"}'
+
+    monkeypatch.setattr(chief_brief, "gather_brief_facts", loud_facts)
+    monkeypatch.setattr(ai, "generate", alert_llm)
+    alert = asyncio.run(hb.evaluate_rule(prof, rule))
+    assert alert["triggered"] is True and "<h1>" in alert["rich_html"] and "<tg-emoji" in alert["rich_html"]
+    assert hb.remove_rule(uid, rule["id"]) == 1
+
+
+def test_jarvis_skills_builtin_matching_and_custom_crud(tmp_path, monkeypatch):
+    from bot import jarvis_skills as sk
+
+    monkeypatch.setenv("DATA_DIR", str(tmp_path))
+    uid = 9003
+    built = {s.slug for s in sk.list_skills(uid)}
+    assert {"contract_review", "negotiation_coach", "channel_growth", "decision_council"} <= built
+
+    matched = sk.match_skill(uid, "Проверь риски в договоре аренды на 2026 год")
+    assert matched is not None and matched.slug == "contract_review"
+    assert "[АКТИВНЫЙ СКИЛЛ:" in sk.active_skill_block(uid, "совет директоров: стоит ли открывать филиал?")
+
+    saved = sk.save_custom_skill(uid, "supplier_check", "Проверка поставщика", ["поставщик из китая", "карго"], "Всегда проверяй цену FOB и срок доставки в Ташкент.")
+    assert saved["ok"] is True
+    m2 = sk.match_skill(uid, "Надо проверить поставщик из китая по карго")
+    assert m2 is not None and m2.slug == "supplier_check" and m2.custom is True
+    assert sk.delete_custom_skill(uid, "supplier_check") is True
+
+
+def test_super_reader_trafilatura_and_markitdown_pptx_docx():
+    import io
+    from pptx import Presentation
+    from bot import doc_reader
+
+    # 1) Trafilatura strips boilerplate nav/footer and returns clean article Markdown
+    raw_html = (
+        "<html><head><title>Ташкент Новости</title></head><body>"
+        "<nav>Главная · Войти · Подписка · Меню</nav>"
+        "<article><h1>Запуск нового технопарка в Ташкенте</h1>"
+        "<p>Сегодня в Ташкенте открылся современный IT-кластер с поддержкой стартапов и льготным налогообложением "
+        "для резидентов. Ожидается создание более 2500 рабочих мест для инженеров и дизайнеров в ближайший год.</p>"
+        "</article><footer>© 2026 Все права защищены · Реклама · Cookies</footer></body></html>"
+    )
+    title, text = doc_reader.extract_html_text(raw_html)
+    assert "Ташкент" in title
+    assert "2500 рабочих мест" in text
+    assert "Cookies" not in text
+
+    # 2) MarkItDown parses real PowerPoint (.pptx) presentations into Markdown
+    prs = Presentation()
+    slide = prs.slides.add_slide(prs.slide_layouts[1])
+    slide.shapes.title.text = "План продаж Q1"
+    slide.placeholders[1].text = "Цель: 150 млн сум выручки"
+    pbuf = io.BytesIO()
+    prs.save(pbuf)
+    parsed_ppt = doc_reader.parse_document(pbuf.getvalue(), "sales_plan.pptx")
+    assert parsed_ppt.kind == "pptx"
+    assert "План продаж Q1" in parsed_ppt.text and "150 млн" in parsed_ppt.text
+
+    # 3) HTML file parsed cleanly via parse_document
+    parsed_html = doc_reader.parse_document(raw_html.encode("utf-8"), "article.html", "text/html")
+    assert parsed_html.kind == "html" and "2500 рабочих мест" in parsed_html.text
